@@ -1,0 +1,159 @@
+name: Build Watt Meter
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Write app files
+        run: |
+          mkdir -p app/src/main/java/com/ps/wattmeter
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "WattMeter"
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.ps.wattmeter'
+            compileSdk 35
+            defaultConfig {
+              applicationId 'com.ps.wattmeter'
+              minSdk 28
+              targetSdk 35
+              versionCode 1
+              versionName '1.0'
+            }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Watt Meter"
+                android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/MainActivity.java <<'EOF'
+          package com.ps.wattmeter;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.media.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            private final Handler handler = new Handler(Looper.getMainLooper());
+            private TextView watt, info;
+            private Button limitButton;
+            private Ringtone ring;
+            private int limit = 80;
+            private boolean rang, hotRang;
+
+            private final Runnable tick = new Runnable() {
+              public void run() { update(); handler.postDelayed(this, 1000); }
+            };
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setGravity(Gravity.CENTER);
+              box.setPadding(40, 40, 40, 40);
+              watt = text(56);
+              info = text(20);
+              limitButton = new Button(this);
+              limitButton.setText("Alarm: 80%");
+              limitButton.setOnClickListener(v -> {
+                limit = limit == 80 ? 90 : limit == 90 ? 100 : 80;
+                rang = false;
+                limitButton.setText("Alarm: " + limit + "%");
+              });
+              Button stop = new Button(this);
+              stop.setText("Alarm band karo");
+              stop.setOnClickListener(v -> silence());
+              box.addView(watt);
+              box.addView(info);
+              box.addView(limitButton);
+              box.addView(stop);
+              setContentView(box);
+              ring = RingtoneManager.getRingtone(this,
+                  RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
+            }
+
+            private TextView text(int size) {
+              TextView t = new TextView(this);
+              t.setTextSize(size);
+              t.setGravity(Gravity.CENTER);
+              t.setPadding(0, 0, 0, 40);
+              return t;
+            }
+
+            private void update() {
+              Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+              if (i == null) return;
+              BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+              int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
+                  / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+              double volt = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0;
+              double temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+              boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+              long raw = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+              // Kuch phone mA dete hain, baaki microamp
+              double amp = raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
+              if (raw >= Integer.MAX_VALUE) amp = 0;
+              double w = volt * amp;
+
+              watt.setText(plugged ? String.format("%.1f W", w) : "Charger lagao");
+              String s = "Battery: " + pct + "%\nGarmi: " + temp + " °C\n"
+                  + String.format("%.2f V, %.2f A", volt, amp);
+              if (plugged) {
+                long ms = bm.computeChargeTimeRemaining();
+                if (ms > 0) s += "\nFull hone mein: " + (ms / 3600000) + " ghante "
+                    + (ms / 60000 % 60) + " min";
+                if (temp >= 42) s += "\n\nBattery garam hai, thanda hone do";
+                else if (pct >= 80) s += "\n\n80% ke baad dheemi charging normal hai";
+                else if (w < 7) s += "\n\nCharging dheemi: charger ya cable check karo";
+              }
+              info.setText(s);
+
+              boolean full = plugged && pct >= limit;
+              boolean hot = temp >= 45;
+              if ((full && !rang) || (hot && !hotRang)) ring.play();
+              rang = full;
+              hotRang = hot;
+              if (!plugged && !hot) silence();
+            }
+
+            private void silence() { if (ring != null) ring.stop(); }
+
+            @Override protected void onResume() { super.onResume(); handler.post(tick); }
+            @Override protected void onPause() {
+              super.onPause();
+              handler.removeCallbacks(tick);
+              silence();
+            }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WattMeter-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
