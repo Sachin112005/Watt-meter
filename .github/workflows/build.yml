@@ -29,13 +29,16 @@ jobs:
               applicationId 'com.ps.wattmeter'
               minSdk 28
               targetSdk 35
-              versionCode 1
+              versionCode 4
               versionName '1.0'
             }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <application android:label="Watt Meter"
                 android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
@@ -44,23 +47,33 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+            <service android:name=".HistoryService" android:exported="false"
+                android:foregroundServiceType="specialUse">
+              <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                  android:value="Charging history log"/>
+            </service>
             </application>
           </manifest>
           EOF
           cat > app/src/main/java/com/ps/wattmeter/MainActivity.java <<'EOF'
           package com.ps.wattmeter;
 
-          import android.app.Activity;
+          import android.app.*;
           import android.content.*;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
           import android.media.*;
           import android.os.*;
           import android.view.*;
           import android.widget.*;
 
           public class MainActivity extends Activity {
+            static final int BG = 0xFF0B0F14, CARD = 0xFF151C25, LINE = 0xFF232D39,
+                GREEN = 0xFF34D399, WHITE = 0xFFF1F5F9, GREY = 0xFF8B98A9;
             private final Handler handler = new Handler(Looper.getMainLooper());
-            private TextView watt, info;
-            private Button limitButton;
+            private Ring gauge;
+            private TextView level, temp, volt, amp, eta, status;
+            private final TextView[] chips = new TextView[3];
             private Ringtone ring;
             private int limit = 80;
             private boolean rang, hotRang;
@@ -72,37 +85,155 @@ jobs:
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
               getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-              LinearLayout box = new LinearLayout(this);
-              box.setOrientation(LinearLayout.VERTICAL);
-              box.setGravity(Gravity.CENTER);
-              box.setPadding(40, 40, 40, 40);
-              watt = text(56);
-              info = text(20);
-              limitButton = new Button(this);
-              limitButton.setText("Alarm: 80%");
-              limitButton.setOnClickListener(v -> {
-                limit = limit == 80 ? 90 : limit == 90 ? 100 : 80;
-                rang = false;
-                limitButton.setText("Alarm: " + limit + "%");
-              });
-              Button stop = new Button(this);
-              stop.setText("Alarm band karo");
-              stop.setOnClickListener(v -> silence());
-              box.addView(watt);
-              box.addView(info);
-              box.addView(limitButton);
-              box.addView(stop);
-              setContentView(box);
+              getWindow().setStatusBarColor(BG);
+              getWindow().setNavigationBarColor(BG);
+
+              LinearLayout page = column();
+              page.addView(label("Watt Meter", 26, WHITE, true));
+              page.addView(label("Live charging monitor", 14, GREY, false));
+
+              gauge = new Ring(this);
+              int size = getResources().getDisplayMetrics().widthPixels * 2 / 3;
+              LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(size, size);
+              g.gravity = Gravity.CENTER_HORIZONTAL;
+              g.setMargins(0, dp(20), 0, dp(12));
+              page.addView(gauge, g);
+
+              status = label("", 14, GREEN, true);
+              status.setGravity(Gravity.CENTER);
+              page.addView(status);
+
+              LinearLayout r1 = row(), r2 = row();
+              level = tile(r1, "BATTERY");
+              temp = tile(r1, "TEMPERATURE");
+              volt = tile(r2, "VOLTAGE");
+              amp = tile(r2, "CURRENT");
+              page.addView(r1);
+              page.addView(r2);
+
+              LinearLayout r3 = row();
+              eta = tile(r3, "TIME TO FULL (ESTIMATE)");
+              page.addView(r3);
+
+              TextView alarmTitle = label("Alarm at", 14, GREY, false);
+              alarmTitle.setPadding(dp(4), dp(14), 0, 0);
+              page.addView(alarmTitle);
+              LinearLayout r4 = row();
+              for (int k = 0; k < 3; k++) {
+                final int value = 80 + k * 10;
+                chips[k] = button(value + "%", v -> { limit = value; rang = false; paint(); });
+                r4.addView(chips[k], cell());
+              }
+              page.addView(r4);
+              paint();
+
+              LinearLayout r5 = row();
+              r5.addView(button("Stop alarm", v -> silence()), cell());
+              r5.addView(button("History", v -> showHistory()), cell());
+              page.addView(r5);
+
+              setContentView(scroll(page));
+              if (Build.VERSION.SDK_INT >= 33)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              startForegroundService(new Intent(this, HistoryService.class));
               ring = RingtoneManager.getRingtone(this,
                   RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
             }
 
-            private TextView text(int size) {
+            private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+            private LinearLayout column() {
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setPadding(dp(18), dp(18), dp(18), dp(24));
+              return l;
+            }
+
+            private LinearLayout row() { return new LinearLayout(this); }
+
+            private ScrollView scroll(View child) {
+              ScrollView s = new ScrollView(this);
+              s.setBackgroundColor(BG);
+              s.setFitsSystemWindows(true);
+              s.addView(child);
+              return s;
+            }
+
+            private LinearLayout.LayoutParams cell() {
+              LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+              p.setMargins(dp(5), dp(5), dp(5), dp(5));
+              return p;
+            }
+
+            private GradientDrawable round(int color) {
+              GradientDrawable d = new GradientDrawable();
+              d.setColor(color);
+              d.setCornerRadius(dp(16));
+              return d;
+            }
+
+            private TextView label(String s, int size, int color, boolean bold) {
               TextView t = new TextView(this);
+              t.setText(s);
               t.setTextSize(size);
-              t.setGravity(Gravity.CENTER);
-              t.setPadding(0, 0, 0, 40);
+              t.setTextColor(color);
+              if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
               return t;
+            }
+
+            private TextView tile(LinearLayout parent, String title) {
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setBackground(round(CARD));
+              box.setPadding(dp(16), dp(12), dp(16), dp(12));
+              box.addView(label(title, 11, GREY, false));
+              TextView value = label("--", 21, WHITE, true);
+              box.addView(value);
+              parent.addView(box, cell());
+              return value;
+            }
+
+            private TextView button(String s, View.OnClickListener click) {
+              TextView t = label(s, 15, WHITE, true);
+              t.setGravity(Gravity.CENTER);
+              t.setPadding(0, dp(14), 0, dp(14));
+              t.setBackground(round(LINE));
+              t.setOnClickListener(click);
+              return t;
+            }
+
+            private void paint() {
+              for (int k = 0; k < 3; k++) {
+                boolean sel = limit == 80 + k * 10;
+                chips[k].setBackground(round(sel ? GREEN : LINE));
+                chips[k].setTextColor(sel ? BG : WHITE);
+              }
+            }
+
+            private void showHistory() {
+              SharedPreferences p = getSharedPreferences("log", MODE_PRIVATE);
+              Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+              LinearLayout page = column();
+              page.addView(label("Charging history", 24, WHITE, true));
+              String all = p.getString("h", "");
+              if (all.isEmpty())
+                page.addView(label("No sessions yet. Plug in your charger.", 15, GREY, false));
+              else for (String session : all.split("\n\n")) {
+                TextView card = label(session, 14, WHITE, false);
+                card.setLineSpacing(0, 1.3f);
+                card.setBackground(round(CARD));
+                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.setMargins(0, dp(12), 0, 0);
+                page.addView(card, lp);
+              }
+              LinearLayout r = row();
+              r.setPadding(0, dp(12), 0, 0);
+              r.addView(button("Clear all", v -> { p.edit().remove("h").apply(); d.dismiss(); }), cell());
+              r.addView(button("Close", v -> d.dismiss()), cell());
+              page.addView(r);
+              d.setContentView(scroll(page));
+              d.show();
             }
 
             private void update() {
@@ -111,30 +242,45 @@ jobs:
               BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
-              double volt = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0;
-              double temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+              double v = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0;
+              double t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
               long raw = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
-              // Kuch phone mA dete hain, baaki microamp
-              double amp = raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
-              if (raw >= Integer.MAX_VALUE) amp = 0;
-              double w = volt * amp;
+              double a = raw >= Integer.MAX_VALUE ? 0 : raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
+              double w = v * a;
 
-              watt.setText(plugged ? String.format("%.1f W", w) : "Charger lagao");
-              String s = "Battery: " + pct + "%\nGarmi: " + temp + " °C\n"
-                  + String.format("%.2f V, %.2f A", volt, amp);
-              if (plugged) {
+              gauge.big = plugged ? String.format("%.1f", w) : "--";
+              gauge.pct = pct;
+              gauge.invalidate();
+              level.setText(pct + "%");
+              temp.setText(String.format("%.1f °C", t));
+              volt.setText(String.format("%.2f V", v));
+              amp.setText(String.format("%.2f A", a));
+
+              String time = "--";
+              if (plugged && pct < 100) {
                 long ms = bm.computeChargeTimeRemaining();
-                if (ms > 0) s += "\nFull hone mein: " + (ms / 3600000) + " ghante "
-                    + (ms / 60000 % 60) + " min";
-                if (temp >= 42) s += "\n\nBattery garam hai, thanda hone do";
-                else if (pct >= 80) s += "\n\n80% ke baad dheemi charging normal hai";
-                else if (w < 7) s += "\n\nCharging dheemi: charger ya cable check karo";
+                // Some phones report nonsense here, so estimate instead
+                if (ms <= 0 || ms > 12 * 3600000L) {
+                  long c = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+                  double now = c < 20000 ? c / 1000.0 : c / 1000000.0;
+                  double cap = pct > 0 ? now * 100 / pct : 0;
+                  ms = (cap >= 1 && cap <= 20 && a > 0.1)
+                      ? (long) (cap * (100 - pct) / 100 / a * 1.3 * 3600000) : -1;
+                }
+                if (ms > 0 && ms <= 12 * 3600000L)
+                  time = ms >= 3600000 ? (ms / 3600000) + " h " + (ms / 60000 % 60) + " min"
+                      : Math.max(1, ms / 60000) + " min";
               }
-              info.setText(s);
+              eta.setText(time);
+
+              status.setText(!plugged ? "Plug in your charger"
+                  : t >= 42 ? "Battery is hot. Let it cool down"
+                  : pct >= 80 ? "Slower charging above 80% is normal"
+                  : w < 7 ? "Slow charging. Check charger and cable" : "Charging");
 
               boolean full = plugged && pct >= limit;
-              boolean hot = temp >= 45;
+              boolean hot = t >= 45;
               if ((full && !rang) || (hot && !hotRang)) ring.play();
               rang = full;
               hotRang = hot;
@@ -149,6 +295,129 @@ jobs:
               handler.removeCallbacks(tick);
               silence();
             }
+
+            static class Ring extends View {
+              String big = "--";
+              int pct;
+              private final Paint p = new Paint(1);
+              Ring(Context c) { super(c); }
+              @Override protected void onDraw(Canvas c) {
+                float w = getWidth(), line = w / 18;
+                p.setShader(null);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(line);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setColor(LINE);
+                c.drawArc(line, line, w - line, w - line, 135, 270, false, p);
+                p.setShader(new LinearGradient(0, 0, w, 0, 0xFF38BDF8, GREEN, Shader.TileMode.CLAMP));
+                c.drawArc(line, line, w - line, w - line, 135, pct * 2.7f, false, p);
+                p.setShader(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setColor(WHITE);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                p.setTextSize(w / 4.5f);
+                c.drawText(big, w / 2, w / 2 + w / 20, p);
+                p.setTypeface(Typeface.DEFAULT);
+                p.setColor(GREY);
+                p.setTextSize(w / 13);
+                c.drawText("watts", w / 2, w / 2 + w / 6, p);
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/HistoryService.java <<'EOF'
+          package com.ps.wattmeter;
+
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class HistoryService extends Service {
+            private boolean on;
+            private int lastPct, startPct, count;
+            private long startTime, lastTime;
+            private double sum;
+            private String old = "", now = "";
+
+            private final BroadcastReceiver receiver = new BroadcastReceiver() {
+              public void onReceive(Context c, Intent i) { log(i); }
+            };
+
+            @Override public void onCreate() {
+              super.onCreate();
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel(
+                  "h", "History", NotificationManager.IMPORTANCE_LOW));
+              Notification n = new Notification.Builder(this, "h")
+                  .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+                  .setContentTitle("Watt Meter")
+                  .setContentText("Recording charging history")
+                  .setContentIntent(PendingIntent.getActivity(this, 0,
+                      new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                  .build();
+              startForeground(1, n);
+              registerReceiver(receiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            }
+
+            private void log(Intent i) {
+              boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+              int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
+                  / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+              double volt = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0;
+              double temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+              BatteryManager bm = getSystemService(BatteryManager.class);
+              long raw = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+              double amp = raw >= Integer.MAX_VALUE ? 0 : raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
+              long t = System.currentTimeMillis();
+
+              if (plugged && !on) {
+                on = true;
+                startPct = lastPct = pct;
+                startTime = lastTime = t;
+                sum = 0;
+                count = 0;
+                old = getSharedPreferences("log", MODE_PRIVATE).getString("h", "");
+                now = new SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(new Date())
+                    + " · started at " + pct + "%";
+                save();
+              }
+              if (!on) return;
+              if (plugged) { sum += volt * amp; count++; }
+
+              if (pct / 5 > lastPct / 5) {
+                now += "\n" + lastPct + "% → " + pct + "% : " + time(t - lastTime)
+                    + String.format(Locale.US, ", %.1f W, %.0f°C", sum / Math.max(1, count), temp);
+                lastPct = pct;
+                lastTime = t;
+                sum = 0;
+                count = 0;
+                save();
+              }
+              if (!plugged) {
+                on = false;
+                now += "\nEnded at " + pct + "% · total +" + (pct - startPct) + "% in " + time(t - startTime);
+                save();
+              }
+            }
+
+            private String time(long ms) {
+              return (ms / 60000) + " min " + (ms / 1000 % 60) + " s";
+            }
+
+            private void save() {
+              String all = old.isEmpty() ? now : now + "\n\n" + old;
+              String[] parts = all.split("\n\n");
+              if (parts.length > 20)
+                all = String.join("\n\n", Arrays.copyOf(parts, 20));
+              getSharedPreferences("log", MODE_PRIVATE).edit().putString("h", all).apply();
+            }
+
+            @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
+            @Override public IBinder onBind(Intent i) { return null; }
+            @Override public void onDestroy() { unregisterReceiver(receiver); super.onDestroy(); }
           }
           EOF
       - name: Build APK
