@@ -1,5 +1,7 @@
 name: Build Watt Meter
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -88,9 +90,8 @@ jobs:
             private Graph graph;
             private TextView level, temp, volt, amp, eta, status;
             private final TextView[] chips = new TextView[3];
-            private Ringtone ring;
             private int limit = 80;
-            private boolean rang, hotRang;
+            private TextView health, peak;
 
             private final Runnable tick = new Runnable() {
               public void run() { update(); handler.postDelayed(this, 1000); }
@@ -129,17 +130,25 @@ jobs:
               page.addView(r2);
 
               LinearLayout r3 = row();
-              eta = tile(r3, "TIME TO FULL (ESTIMATE)");
+              eta = tile(r3, "TIME TO FULL / TIME LEFT (ESTIMATE)");
               page.addView(r3);
+              LinearLayout r6 = row(), r7 = row();
+              health = tile(r6, "BATTERY HEALTH (ESTIMATE) · tap to set capacity");
+              health.setTextSize(17);
+              ((View) health.getParent()).setOnClickListener(v -> askCapacity());
+              peak = tile(r7, "PEAK POWER RECORD");
+              page.addView(r6);
+              page.addView(r7);
               page.addView(graph, gp);
 
+              limit = getSharedPreferences("cfg", MODE_PRIVATE).getInt("limit", 80);
               TextView alarmTitle = label("Alarm at", 14, GREY, false);
               alarmTitle.setPadding(dp(4), dp(14), 0, 0);
               page.addView(alarmTitle);
               LinearLayout r4 = row();
               for (int k = 0; k < 3; k++) {
                 final int value = 80 + k * 10;
-                chips[k] = button(value + "%", v -> { limit = value; rang = false; paint(); });
+                chips[k] = button(value + "%", v -> { limit = value; getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("limit", value).apply(); paint(); });
                 r4.addView(chips[k], cell());
               }
               page.addView(r4);
@@ -157,8 +166,6 @@ jobs:
               if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))
                 startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     android.net.Uri.parse("package:" + getPackageName())));
-              ring = RingtoneManager.getRingtone(this,
-                  RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
             }
 
             private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -307,21 +314,54 @@ jobs:
                   : pct >= 80 ? "Slower charging above 80% is normal"
                   : w < 7 ? "Slow charging. Check charger and cable" : "Charging");
 
-              boolean full = plugged && pct >= limit;
-              boolean hot = t >= 45;
-              if ((full && !rang) || (hot && !hotRang)) ring.play();
-              rang = full;
-              hotRang = hot;
-              if (!plugged && !hot) silence();
+              SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
+              int design = cfg.getInt("design", 6550);
+              long counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+              double left = counter < 20000 ? counter : counter / 1000.0;   // mAh
+              double full = pct > 0 ? left * 100 / pct : 0;
+              // Low percentages give rough numbers, so only save readings from 50% up
+              if (pct >= 50 && full > design * 0.5 && full < design * 1.2)
+                cfg.edit().putFloat("full", (float) full).apply();
+              float kept = cfg.getFloat("full", 0);
+              int cycles = i.getIntExtra("android.os.extra.CYCLE_COUNT", -1);
+              boolean good = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0) == BatteryManager.BATTERY_HEALTH_GOOD;
+              health.setText((kept > 0 ? Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept
+                      + " of " + design + " mAh" : "Charge above 50% to measure")
+                  + "\nCharge cycles: " + (cycles >= 0 ? cycles : "not reported")
+                  + "\nSystem status: " + (good ? "Good" : "Check battery"));
+              float best = cfg.getFloat("peak", 0);
+              if (plugged && w > best && w < 150) cfg.edit().putFloat("peak", best = (float) w).apply();
+              peak.setText(String.format("%.1f W", best));
+              if (!plugged && a > 0.05 && left > 0) {
+                double hours = left / 1000 / a;
+                if (hours < 100) eta.setText(String.format("%.1f h left at current use", hours));
+              }
             }
 
-            private void silence() { if (ring != null) ring.stop(); }
+            private void silence() { HistoryService.stopAlarm(); }
+
+            private void askCapacity() {
+              EditText input = new EditText(this);
+              input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+              SharedPreferences p = getSharedPreferences("cfg", MODE_PRIVATE);
+              input.setText(String.valueOf(p.getInt("design", 6550)));
+              new AlertDialog.Builder(this)
+                  .setTitle("Original battery capacity (mAh)")
+                  .setView(input)
+                  .setPositiveButton("Save", (d, x) -> {
+                    try {
+                      int n = Integer.parseInt(input.getText().toString());
+                      if (n >= 1000 && n <= 20000) p.edit().putInt("design", n).apply();
+                    } catch (NumberFormatException ignored) { }
+                  })
+                  .setNegativeButton("Cancel", null)
+                  .show();
+            }
 
             @Override protected void onResume() { super.onResume(); handler.post(tick); }
             @Override protected void onPause() {
               super.onPause();
               handler.removeCallbacks(tick);
-              silence();
             }
 
             static class Ring extends View {
@@ -450,6 +490,23 @@ jobs:
             private final Handler handler = new Handler(Looper.getMainLooper());
             private int ticks;
             private boolean wasPlugged;
+            private static android.media.Ringtone ring;
+            private boolean rang, hotRang;
+
+            static void stopAlarm() { if (ring != null) ring.stop(); }
+
+            private void alarm(boolean plugged, int pct, double temp) {
+              boolean full = plugged && pct >= getSharedPreferences("cfg", MODE_PRIVATE).getInt("limit", 80);
+              boolean hot = temp >= 45;
+              if ((full && !rang) || (hot && !hotRang)) {
+                if (ring == null) ring = android.media.RingtoneManager.getRingtone(getApplicationContext(),
+                    android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM));
+                if (ring != null) ring.play();
+              }
+              if (rang && !plugged) stopAlarm();
+              rang = full;
+              hotRang = hot;
+            }
 
             private final Runnable live = new Runnable() {
               public void run() { show(); handler.postDelayed(this, 2000); }
@@ -464,6 +521,9 @@ jobs:
                   .setColor(0xFF34D399)
                   .setOngoing(true)
                   .setOnlyAlertOnce(true)
+                  .addAction(new Notification.Action.Builder(null, "Stop alarm",
+                      PendingIntent.getService(this, 1, new Intent(this, HistoryService.class)
+                          .setAction("stop"), PendingIntent.FLAG_IMMUTABLE)).build())
                   .setVisibility(Notification.VISIBILITY_PUBLIC)
                   .setContentIntent(PendingIntent.getActivity(this, 0,
                       new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
@@ -474,7 +534,7 @@ jobs:
               Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
               if (i == null) return;
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-              if (!plugged && !wasPlugged && ticks > 0) return;
+              if (!plugged && !wasPlugged && ticks > 0) { alarm(false, 0, 0); return; }
               wasPlugged = plugged;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -490,6 +550,7 @@ jobs:
                 if (all.split(",").length > 1000) all = all.substring(all.indexOf(',') + 1);
                 g.edit().putString("w", all).apply();
               }
+              alarm(plugged, pct, temp);
               ticks++;
               String title = plugged ? String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct) : "Watt Meter";
               String text = plugged ? String.format(Locale.US, "Battery temperature %.1f °C", temp)
@@ -593,7 +654,10 @@ jobs:
                   .putString("old", old).putString("now", now).apply();
             }
 
-            @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
+            @Override public int onStartCommand(Intent i, int f, int id) {
+                if (i != null && "stop".equals(i.getAction())) stopAlarm();
+                return START_STICKY;
+              }
             @Override public IBinder onBind(Intent i) { return null; }
             @Override public void onDestroy() { handler.removeCallbacks(live); unregisterReceiver(receiver); super.onDestroy(); }
           }
@@ -636,3 +700,8 @@ jobs:
         with:
           name: WattMeter-APK
           path: WattMeter.apk
+      - name: Publish APK for direct download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "v${{ github.run_number }}" WattMeter.apk --title "Watt Meter ${{ github.run_number }}" --notes "New build" --latest
