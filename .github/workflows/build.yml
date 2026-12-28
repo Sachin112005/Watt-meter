@@ -25,11 +25,22 @@ jobs:
           android {
             namespace 'com.ps.wattmeter'
             compileSdk 35
+            signingConfigs {
+              release {
+                storeFile file('../release.p12')
+                storeType 'pkcs12'
+                storePassword 'wattmeter'
+                keyAlias 'wm'
+                keyPassword 'wattmeter'
+              }
+            }
+            buildTypes { release { signingConfig signingConfigs.release } }
+            lint { checkReleaseBuilds false }
             defaultConfig {
               applicationId 'com.ps.wattmeter'
               minSdk 28
               targetSdk 35
-              versionCode 6
+              versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
               versionName '1.0'
             }
           }
@@ -41,7 +52,7 @@ jobs:
           <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
             <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
-            <application android:label="Watt Meter"
+            <application android:label="Watt Meter" android:icon="@mipmap/ic_launcher"
                 android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -446,7 +457,7 @@ jobs:
 
             private Notification note(String title, String text, int pct) {
               return new Notification.Builder(this, "live")
-                  .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+                  .setSmallIcon(R.drawable.ic_bolt)
                   .setContentTitle(title)
                   .setContentText(text)
                   .setProgress(100, pct, false)
@@ -587,9 +598,41 @@ jobs:
             @Override public void onDestroy() { handler.removeCallbacks(live); unregisterReceiver(receiver); super.onDestroy(); }
           }
           EOF
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#0B0F14"/>
+          </vector>
+          EOF
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:pathData="M54,24 A30,30 0,1 1,53.9,24" android:strokeColor="#232D39" android:strokeWidth="6"/>
+            <path android:pathData="M54,24 A30,30 0,1 1,24,54" android:strokeColor="#34D399" android:strokeWidth="6" android:strokeLineCap="round"/>
+            <path android:pathData="M59,28 L39,58 H52 L48,80 L70,48 H56 Z" android:fillColor="#FDE047"/>
+          </vector>
+          EOF
+          cat > app/src/main/res/drawable/ic_bolt.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="60" android:viewportHeight="60">
+            <group android:translateX="-24.5" android:translateY="-24">
+              <path android:pathData="M59,28 L39,58 H52 L48,80 L70,48 H56 Z" android:fillColor="#FFFFFF"/>
+            </group>
+          </vector>
+          EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@drawable/ic_bg"/>
+            <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
+          EOF
+      - name: Load signing key
+        env:
+          KEY: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEY" || { echo "Add the KEYSTORE_BASE64 secret first"; exit 1; }
+          echo "$KEY" | base64 -d > release.p12
       - name: Build APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk WattMeter.apk
       - uses: actions/upload-artifact@v4
         with:
           name: WattMeter-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: WattMeter.apk
