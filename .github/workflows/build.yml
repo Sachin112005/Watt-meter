@@ -52,6 +52,7 @@ jobs:
           <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
           <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
           <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
             <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
             <application android:label="Watt Meter" android:icon="@mipmap/ic_launcher"
@@ -67,6 +68,12 @@ jobs:
               <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                   android:value="Charging history log"/>
             </service>
+              <receiver android:name=".Boot" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                  <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                </intent-filter>
+              </receiver>
             </application>
           </manifest>
           EOF
@@ -159,6 +166,8 @@ jobs:
               r5.addView(button("History", v -> showHistory()), cell());
               page.addView(r5);
 
+              page.addView(button("Battery usage and discharge history", v -> showUsage()), gap());
+              
               setContentView(scroll(page));
               if (Build.VERSION.SDK_INT >= 33)
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
@@ -338,6 +347,31 @@ jobs:
               }
             }
 
+            private LinearLayout.LayoutParams gap() {
+              LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(-1, -2);
+              g.setMargins(dp(5), dp(5), dp(5), dp(5));
+              return g;
+            }
+            
+            private void showUsage() {
+              Drain.update(this, registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+              Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+              LinearLayout page = column();
+              page.addView(label("Battery usage", 24, WHITE, true));
+              String all = Drain.report(this);
+              if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
+              for (String part : all.split("\n\n")) {
+                TextView card = label(part, 14, WHITE, false);
+                card.setLineSpacing(0, 1.3f);
+                card.setBackground(round(CARD));
+                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                page.addView(card, gap());
+              }
+              page.addView(button("Close", v -> d.dismiss()), gap());
+              d.setContentView(scroll(page));
+              d.show();
+            }
+            
             private void silence() { HistoryService.stopAlarm(); }
 
             private void askCapacity() {
@@ -534,7 +568,7 @@ jobs:
               Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
               if (i == null) return;
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-              if (!plugged && !wasPlugged && ticks > 0) { alarm(false, 0, 0); return; }
+              if (!plugged && !wasPlugged && ticks % 15 != 0) { alarm(false, 0, 0); ticks++; return; }
               wasPlugged = plugged;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -552,9 +586,9 @@ jobs:
               }
               alarm(plugged, pct, temp);
               ticks++;
-              String title = plugged ? String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct) : "Watt Meter";
+              String title = plugged ? String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct) : "Watt Meter · " + pct + "%";
               String text = plugged ? String.format(Locale.US, "Battery temperature %.1f °C", temp)
-                  : "Waiting for charger";
+                  : String.format(Locale.US, "Using %.0f mA · %.1f °C", amp * 1000, temp);
               getSystemService(NotificationManager.class).notify(1, note(title, text, pct));
             }
 
@@ -586,9 +620,19 @@ jobs:
               }
               registerReceiver(receiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
               handler.post(live);
+              IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+              f.addAction(Intent.ACTION_SCREEN_OFF);
+              registerReceiver(screen, f);
             }
 
+            private final BroadcastReceiver screen = new BroadcastReceiver() {
+              public void onReceive(Context c, Intent x) {
+                Drain.update(c, registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+              }
+            };
+            
             private void log(Intent i) {
+              Drain.update(this, i);
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -659,7 +703,7 @@ jobs:
                 return START_STICKY;
               }
             @Override public IBinder onBind(Intent i) { return null; }
-            @Override public void onDestroy() { handler.removeCallbacks(live); unregisterReceiver(receiver); super.onDestroy(); }
+            @Override public void onDestroy() { handler.removeCallbacks(live); unregisterReceiver(receiver); unregisterReceiver(screen); super.onDestroy(); }
           }
           EOF
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
@@ -687,6 +731,120 @@ jobs:
             <background android:drawable="@drawable/ic_bg"/>
             <foreground android:drawable="@drawable/ic_fg"/>
           </adaptive-icon>
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/Drain.java <<'EOF'
+          package com.ps.wattmeter;
+
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          /** Records how the battery drains between two charges. */
+          class Drain {
+            static synchronized void update(Context c, Intent i) {
+              if (i == null) return;
+              int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
+                  / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+              boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+              boolean screen = c.getSystemService(PowerManager.class).isInteractive();
+              long now = System.currentTimeMillis();
+              SharedPreferences p = c.getSharedPreferences("drain", Context.MODE_PRIVATE);
+              SharedPreferences.Editor e = p.edit();
+              boolean active = p.getBoolean("active", false);
+
+              if (!active) {
+                if (plugged) return;
+                e.clear().putString("old", p.getString("old", "")).putBoolean("active", true)
+                    .putInt("start", pct).putInt("last", pct).putInt("mark", pct)
+                    .putLong("startT", now).putLong("lastT", now).putLong("markT", now)
+                    .putBoolean("screen", screen)
+                    .putString("cur", new SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(new Date())
+                        + " · unplugged at " + pct + "%")
+                    .apply();
+                return;
+              }
+
+              boolean was = p.getBoolean("screen", true);
+              String key = was ? "on" : "off";
+              long spent = p.getLong(key + "Ms", 0) + Math.max(0, now - p.getLong("lastT", now));
+              int last = p.getInt("last", pct);
+              int used = p.getInt(key + "Drop", 0) + Math.max(0, last - pct);
+              e.putLong(key + "Ms", spent).putInt(key + "Drop", used)
+                  .putInt("last", pct).putLong("lastT", now).putBoolean("screen", screen);
+
+              String cur = p.getString("cur", "");
+              int mark = p.getInt("mark", pct);
+              if ((pct + 4) / 5 < (mark + 4) / 5) {
+                cur += "\n" + mark + "% → " + pct + "% : " + time(now - p.getLong("markT", now));
+                e.putInt("mark", pct).putLong("markT", now);
+              }
+              if (!plugged && last > 20 && pct <= 20) warn(c, pct);
+
+              if (plugged) {
+                long onMs = was ? spent : p.getLong("onMs", 0);
+                long offMs = was ? p.getLong("offMs", 0) : spent;
+                int onDrop = was ? used : p.getInt("onDrop", 0);
+                int offDrop = was ? p.getInt("offDrop", 0) : used;
+                cur += "\nPlugged in at " + pct + "% · used " + Math.max(0, p.getInt("start", pct) - pct)
+                    + "% in " + time(now - p.getLong("startT", now))
+                    + "\n" + line("Screen on", onMs, onDrop) + "\n" + line("Screen off", offMs, offDrop);
+                String old = p.getString("old", "");
+                String[] parts = (old.isEmpty() ? cur : cur + "\n\n" + old).split("\n\n");
+                e.putString("old", String.join("\n\n", Arrays.copyOf(parts, Math.min(20, parts.length))))
+                    .putBoolean("active", false);
+              }
+              e.putString("cur", cur).apply();
+            }
+
+            static String report(Context c) {
+              SharedPreferences p = c.getSharedPreferences("drain", Context.MODE_PRIVATE);
+              String all = "";
+              if (p.getBoolean("active", false))
+                all = "SINCE LAST CHARGE\n" + line("Screen on", p.getLong("onMs", 0), p.getInt("onDrop", 0))
+                    + "\n" + line("Screen off", p.getLong("offMs", 0), p.getInt("offDrop", 0))
+                    + "\n\n" + p.getString("cur", "");
+              String old = p.getString("old", "");
+              if (!old.isEmpty()) all += (all.isEmpty() ? "" : "\n\n") + old;
+              return all;
+            }
+
+            private static String line(String name, long ms, int drop) {
+              String s = name + ": " + time(ms) + ", " + drop + "%";
+              if (ms >= 600000) s += String.format(Locale.US, " (%.1f%% per hour)", drop * 3600000.0 / ms);
+              return s;
+            }
+
+            private static String time(long ms) {
+              long m = ms / 60000;
+              return m >= 60 ? (m / 60) + " h " + (m % 60) + " min" : m + " min";
+            }
+
+            private static void warn(Context c, int pct) {
+              NotificationManager nm = c.getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel(
+                  "low", "Low battery", NotificationManager.IMPORTANCE_HIGH));
+              nm.notify(2, new Notification.Builder(c, "low")
+                  .setSmallIcon(R.drawable.ic_bolt)
+                  .setContentTitle("Battery " + pct + "%")
+                  .setContentText("Plug in your charger soon")
+                  .build());
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/Boot.java <<'EOF'
+          package com.ps.wattmeter;
+
+          import android.content.*;
+
+          public class Boot extends BroadcastReceiver {
+            @Override public void onReceive(Context c, Intent i) {
+              String a = i.getAction();
+              if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a))
+                c.startForegroundService(new Intent(c, HistoryService.class));
+            }
+          }
           EOF
       - name: Load signing key
         env:
