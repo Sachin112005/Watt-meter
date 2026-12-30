@@ -53,8 +53,15 @@ jobs:
           <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
           <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+            <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
             <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
             <application android:label="Watt Meter" android:icon="@mipmap/ic_launcher"
                 android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
@@ -362,6 +369,19 @@ jobs:
               if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
               for (String part : all.split("\n\n")) {
                 TextView card = label(part, 14, WHITE, false);
+                card.setLineSpacing(0, 1.3f);
+                card.setBackground(round(CARD));
+                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                page.addView(card, gap());
+              }
+              String apps = Drain.apps(this);
+              if (apps == null)
+                page.addView(button("Allow usage access to see apps", v -> {
+                  d.dismiss();
+                  startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                }), gap());
+              else {
+                TextView card = label(apps, 14, WHITE, false);
                 card.setLineSpacing(0, 1.3f);
                 card.setBackground(round(CARD));
                 card.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -808,6 +828,49 @@ jobs:
               String old = p.getString("old", "");
               if (!old.isEmpty()) all += (all.isEmpty() ? "" : "\n\n") + old;
               return all;
+            }
+
+            /** Foreground time per app since the last unplug; null if usage access is missing. */
+            static String apps(Context c) {
+              SharedPreferences p = c.getSharedPreferences("drain", Context.MODE_PRIVATE);
+              long now = System.currentTimeMillis();
+              long from = p.getLong("startT", now - 86400000L);
+              long to = p.getBoolean("active", false) ? now : p.getLong("lastT", now);
+              android.app.usage.UsageEvents events = c.getSystemService(
+                  android.app.usage.UsageStatsManager.class).queryEvents(from, to);
+              if (events == null || !events.hasNextEvent()) return null;
+              android.app.usage.UsageEvents.Event e = new android.app.usage.UsageEvents.Event();
+              Map<String, Long> total = new HashMap<>();
+              String open = null;
+              long since = 0, sum = 0;
+              while (events.hasNextEvent()) {
+                events.getNextEvent(e);
+                int type = e.getEventType();
+                boolean resumed = type == 1;                    // app came to front
+                boolean closed = type == 2 && e.getPackageName().equals(open) || type == 16;  // left or screen off
+                if (open != null && (resumed || closed)) {
+                  total.merge(open, e.getTimeStamp() - since, Long::sum);
+                  sum += e.getTimeStamp() - since;
+                  open = null;
+                }
+                if (resumed) { open = e.getPackageName(); since = e.getTimeStamp(); }
+              }
+              if (open != null) { total.merge(open, to - since, Long::sum); sum += to - since; }
+              List<Map.Entry<String, Long>> list = new ArrayList<>(total.entrySet());
+              list.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+              StringBuilder out = new StringBuilder("APPS SINCE LAST UNPLUG (battery is an estimate)");
+              int drop = p.getInt("onDrop", 0);
+              for (Map.Entry<String, Long> a : list.subList(0, Math.min(10, list.size()))) {
+                if (a.getValue() < 60000) break;
+                String name = a.getKey();
+                try {
+                  android.content.pm.PackageManager pm = c.getPackageManager();
+                  name = pm.getApplicationLabel(pm.getApplicationInfo(name, 0)).toString();
+                } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
+                out.append("\n").append(name).append(": ").append(time(a.getValue()))
+                    .append(String.format(Locale.US, " · ~%.1f%%", drop * (double) a.getValue() / Math.max(1, sum)));
+              }
+              return out.toString();
             }
 
             private static String line(String name, long ms, int drop) {
