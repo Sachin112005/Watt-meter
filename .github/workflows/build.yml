@@ -262,15 +262,10 @@ jobs:
               String all = p.getString("h", "");
               if (all.isEmpty())
                 page.addView(label("No sessions yet. Plug in your charger.", 15, GREY, false));
-              else for (String session : all.split("\n\n")) {
-                TextView card = label(session, 14, WHITE, false);
-                card.setLineSpacing(0, 1.3f);
-                card.setBackground(round(CARD));
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                lp.setMargins(0, dp(12), 0, 0);
-                page.addView(card, lp);
-              }
+              else {
+              int order = 0;
+              for (String session : all.split("\n\n")) Charts.add(this, page, session, order++);
+            }
               LinearLayout r = row();
               r.setPadding(0, dp(12), 0, 0);
               r.addView(button("Clear all", v -> { p.edit().remove("h").apply(); d.dismiss(); }), cell());
@@ -367,26 +362,15 @@ jobs:
               page.addView(label("Battery usage", 24, WHITE, true));
               String all = Drain.report(this);
               if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
-              for (String part : all.split("\n\n")) {
-                TextView card = label(part, 14, WHITE, false);
-                card.setLineSpacing(0, 1.3f);
-                card.setBackground(round(CARD));
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
-                page.addView(card, gap());
-              }
+              int order = 0;
+              for (String part : all.split("\n\n")) Charts.add(this, page, part, order++);
               String apps = Drain.apps(this);
               if (apps == null)
                 page.addView(button("Allow usage access to see apps", v -> {
                   d.dismiss();
                   startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
                 }), gap());
-              else {
-                TextView card = label(apps, 14, WHITE, false);
-                card.setLineSpacing(0, 1.3f);
-                card.setBackground(round(CARD));
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
-                page.addView(card, gap());
-              }
+              else Charts.add(this, page, apps, 1);
               page.addView(button("Close", v -> d.dismiss()), gap());
               d.setContentView(scroll(page));
               d.show();
@@ -868,7 +852,7 @@ jobs:
                   name = pm.getApplicationLabel(pm.getApplicationInfo(name, 0)).toString();
                 } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
                 out.append("\n").append(name).append(": ").append(time(a.getValue()))
-                    .append(String.format(Locale.US, " · ~%.1f%%", drop * (double) a.getValue() / Math.max(1, sum)));
+                    .append(String.format(Locale.US, " · ~%.1f%%", drop * (double) a.getValue() / Math.max(1, sum))).append('\t').append(a.getKey());
               }
               return out.toString();
             }
@@ -906,6 +890,192 @@ jobs:
               String a = i.getAction();
               if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a))
                 c.startForegroundService(new Intent(c, HistoryService.class));
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/Charts.java <<'EOF'
+          package com.ps.wattmeter;
+
+          import android.animation.ValueAnimator;
+          import android.content.*;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.view.*;
+          import android.view.animation.DecelerateInterpolator;
+          import android.widget.*;
+          import java.util.*;
+          import java.util.regex.*;
+
+          /** Turns the plain text records into animated cards. */
+          class Charts {
+            static final int CARD = 0xFF151C25, TRACK = 0xFF232D39, GREEN = 0xFF34D399,
+                BLUE = 0xFF38BDF8, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6, WHITE = 0xFFF1F5F9, GREY = 0xFF8B98A9;
+
+            static void add(Context c, LinearLayout page, String block, int order) {
+              float d = c.getResources().getDisplayMetrics().density;
+              LinearLayout card = new LinearLayout(c);
+              card.setOrientation(LinearLayout.VERTICAL);
+              GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                  new int[]{0xFF1B2532, 0xFF121821});
+              bg.setCornerRadius(20 * d);
+              bg.setStroke((int) d, TRACK);
+              card.setBackground(bg);
+              card.setPadding((int) (16 * d), (int) (14 * d), (int) (16 * d), (int) (14 * d));
+
+              String[] lines = block.split("\n");
+              float maxTime = 1, maxWatt = 1, maxApp = 0.1f;
+              for (String s : lines) {
+                if (s.contains("\t")) maxApp = Math.max(maxApp, number(s, "~([0-9.]+)%"));
+                else if (s.contains("→")) {
+                  maxTime = Math.max(maxTime, minutes(s));
+                  maxWatt = Math.max(maxWatt, number(s, "([0-9.]+) W"));
+                }
+              }
+              int delay = order * 120;
+              for (int k = 0; k < lines.length; k++) {
+                String s = lines[k];
+                if (s.startsWith("Screen on:") && k + 1 < lines.length) {
+                  Donut donut = new Donut(c, s, lines[++k]);
+                  card.addView(donut, new LinearLayout.LayoutParams(-1, (int) (130 * d)));
+                  donut.start(delay);
+                } else if (s.contains("\t") || s.contains("→")) {
+                  Bar bar = new Bar(c);
+                  if (s.contains("\t")) {
+                    String[] p = s.split("\t");
+                    int cut = p[0].lastIndexOf(": ");
+                    bar.title = p[0].substring(0, cut);
+                    bar.value = p[0].substring(cut + 2);
+                    bar.fraction = number(p[0], "~([0-9.]+)%") / maxApp;
+                    bar.color = new int[]{PINK, BLUE, GREEN, AMBER}[k % 4];
+                    try { bar.icon = c.getPackageManager().getApplicationIcon(p[1]); }
+                    catch (Exception ignored) { }
+                  } else {
+                    int cut = s.indexOf(" : ");
+                    float watt = number(s, "([0-9.]+) W");
+                    bar.title = s.substring(0, cut);
+                    bar.value = s.substring(cut + 3);
+                    bar.fraction = watt > 0 ? watt / maxWatt : minutes(s) / maxTime;
+                    bar.color = watt <= 0 ? BLUE : watt >= 25 ? GREEN : watt >= 10 ? AMBER : PINK;
+                  }
+                  card.addView(bar, new LinearLayout.LayoutParams(-1, (int) (50 * d)));
+                  bar.start(delay += 70);
+                } else {
+                  TextView t = new TextView(c);
+                  t.setText(s);
+                  t.setTextSize(k == 0 ? 15 : 13);
+                  t.setTextColor(k == 0 ? WHITE : GREY);
+                  if (k == 0) t.setTypeface(Typeface.DEFAULT_BOLD);
+                  t.setPadding(0, (int) (3 * d), 0, (int) (6 * d));
+                  card.addView(t);
+                }
+              }
+              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+              lp.setMargins(0, (int) (12 * d), 0, 0);
+              page.addView(card, lp);
+              card.setAlpha(0);
+              card.setTranslationY(60 * d);
+              card.animate().alpha(1).translationY(0).setStartDelay(order * 120L).setDuration(450)
+                  .setInterpolator(new DecelerateInterpolator()).start();
+            }
+
+            static float number(String s, String pattern) {
+              Matcher m = Pattern.compile(pattern).matcher(s);
+              return m.find() ? Float.parseFloat(m.group(1)) : 0;
+            }
+
+            static float minutes(String s) {
+              int cut = s.indexOf(" : ");
+              String t = cut < 0 ? s : s.substring(cut);
+              return number(t, "([0-9]+) h ") * 60 + number(t, "([0-9]+) min") + number(t, "([0-9]+) s\\b") / 60;
+            }
+
+            static class Moving extends View {
+              float grow;
+              final Paint p = new Paint(1);
+              final float d;
+              Moving(Context c) { super(c); d = c.getResources().getDisplayMetrics().density; }
+              void start(int delay) {
+                ValueAnimator a = ValueAnimator.ofFloat(0, 1);
+                a.setDuration(900);
+                a.setStartDelay(delay);
+                a.setInterpolator(new DecelerateInterpolator(2));
+                a.addUpdateListener(v -> { grow = (float) v.getAnimatedValue(); invalidate(); });
+                a.start();
+              }
+            }
+
+            static class Bar extends Moving {
+              String title = "", value = "";
+              float fraction;
+              int color;
+              Drawable icon;
+              Bar(Context c) { super(c); }
+              @Override protected void onDraw(Canvas c) {
+                float w = getWidth(), left = 0;
+                if (icon != null) {
+                  icon.setBounds(0, (int) (10 * d), (int) (30 * d), (int) (40 * d));
+                  icon.draw(c);
+                  left = 40 * d;
+                }
+                p.setShader(null);
+                p.setTextSize(13 * d);
+                p.setColor(WHITE);
+                p.setTextAlign(Paint.Align.LEFT);
+                float room = w - left - p.measureText(value) - 10 * d;
+                int fit = p.breakText(title, true, Math.max(0, room), null);
+                c.drawText(title.substring(0, fit), left, 20 * d, p);
+                p.setColor(GREY);
+                p.setTextAlign(Paint.Align.RIGHT);
+                c.drawText(value, w, 20 * d, p);
+                p.setColor(TRACK);
+                c.drawRoundRect(left, 30 * d, w, 38 * d, 4 * d, 4 * d, p);
+                float end = left + Math.max(8 * d, (w - left) * Math.min(1, fraction)) * grow;
+                p.setShader(new LinearGradient(left, 0, Math.max(left + 1, end), 0,
+                    (color & 0x00FFFFFF) | 0x77000000, color, Shader.TileMode.CLAMP));
+                c.drawRoundRect(left, 30 * d, end, 38 * d, 4 * d, 4 * d, p);
+              }
+            }
+
+            static class Donut extends Moving {
+              final String on, off;
+              Donut(Context c, String on, String off) { super(c); this.on = on; this.off = off; }
+              @Override protected void onDraw(Canvas c) {
+                float a = number(on, ", ([0-9]+)%"), b = number(off, ", ([0-9]+)%"), total = Math.max(1, a + b);
+                float size = getHeight(), line = 14 * d, pad = line;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(line);
+                p.setColor(TRACK);
+                c.drawArc(pad, pad, size - pad, size - pad, 0, 360, false, p);
+                p.setColor(GREEN);
+                c.drawArc(pad, pad, size - pad, size - pad, -90, 360 * a / total * grow, false, p);
+                p.setColor(BLUE);
+                c.drawArc(pad, pad, size - pad, size - pad, -90 + 360 * a / total * grow,
+                    360 * b / total * grow, false, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setColor(WHITE);
+                p.setTextSize(22 * d);
+                c.drawText(Math.round((a + b) * grow) + "%", size / 2, size / 2 + 6 * d, p);
+                p.setTextSize(10 * d);
+                p.setColor(GREY);
+                c.drawText("used", size / 2, size / 2 + 22 * d, p);
+                legend(c, size + 14 * d, size * 0.2f, on, GREEN);
+                legend(c, size + 14 * d, size * 0.62f, off, BLUE);
+              }
+              private void legend(Canvas c, float x, float y, String s, int color) {
+                p.setTextAlign(Paint.Align.LEFT);
+                p.setColor(color);
+                p.setTextSize(13 * d);
+                c.drawText(s.substring(0, s.indexOf(':')), x, y, p);
+                p.setColor(WHITE);
+                int rate = s.indexOf(" (");
+                c.drawText(s.substring(s.indexOf(':') + 2, rate < 0 ? s.length() : rate), x, y + 17 * d, p);
+                if (rate >= 0) {
+                  p.setColor(GREY);
+                  p.setTextSize(11 * d);
+                  c.drawText(s.substring(rate + 2, s.length() - 1), x, y + 32 * d, p);
+                }
+              }
             }
           }
           EOF
