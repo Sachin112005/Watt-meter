@@ -264,7 +264,12 @@ jobs:
                 page.addView(label("No sessions yet. Plug in your charger.", 15, GREY, false));
               else {
               int order = 0;
-              for (String session : all.split("\n\n")) Charts.add(this, page, session, order++);
+              for (String session : all.split("\n\n")) {
+              String[] rows = session.split("\n");
+              // skip empty records left by the old 1% drop bug
+              if (rows.length == 2 && rows[1].equals("Recording was interrupted")) continue;
+              Charts.add(this, page, session, order++);
+            }
             }
               LinearLayout r = row();
               r.setPadding(0, dp(12), 0, 0);
@@ -360,18 +365,18 @@ jobs:
               Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
               LinearLayout page = column();
               page.addView(label("Battery usage", 24, WHITE, true));
-              String all = Drain.report(this);
-              if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
-              int order = 0;
-              for (String part : all.split("\n\n")) Charts.add(this, page, part, order++);
               String apps = Drain.apps(this);
-              if (apps == null)
-                page.addView(button("Allow usage access to see apps", v -> {
-                  d.dismiss();
-                  startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
-                }), gap());
-              else Charts.add(this, page, apps, 1);
-              page.addView(button("Close", v -> d.dismiss()), gap());
+            if (apps == null)
+              page.addView(button("Allow usage access to see apps", v -> {
+                d.dismiss();
+                startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
+              }), gap());
+            else Charts.add(this, page, apps, 0);
+            String all = Drain.report(this);
+            if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
+            int order = 1;
+            for (String part : all.split("\n\n")) Charts.add(this, page, part, order++);
+            page.addView(button("Close", v -> d.dismiss()), gap());
               d.setContentView(scroll(page));
               d.show();
             }
@@ -406,65 +411,78 @@ jobs:
               String big = "--";
               int pct;
               boolean charging;
+              private float shown = -1;
               private final Paint p = new Paint(1);
               Ring(Context c) { super(c); }
               @Override protected void onDraw(Canvas c) {
-                float w = getWidth(), m = w / 2, line = w / 20, r = m - line * 1.6f;
+                float w = getWidth(), m = w / 2, line = w / 22, r = m - line * 1.7f;
                 double t = SystemClock.uptimeMillis() / 1000.0;
+                // the level glides to its new value instead of jumping
+                shown = shown < 0 ? pct : shown + (pct - shown) * 0.08f;
+                float in = r - line;
                 p.setShader(null);
-                // liquid wave that rises with battery level
-                Path clip = new Path();
-                clip.addCircle(m, m, r - line, Path.Direction.CW);
-                c.save();
-                c.clipPath(clip);
                 p.setStyle(Paint.Style.FILL);
+                Path circle = new Path();
+                circle.addCircle(m, m, in, Path.Direction.CW);
+                float top = m + in - 2 * in * shown / 100f;
                 for (int k = 0; k < 2; k++) {
                   Path wave = new Path();
-                  float top = m + (r - line) - 2 * (r - line) * pct / 100f;
                   wave.moveTo(0, w);
-                  for (int x = 0; x <= 60; x++) {
-                    float px = w * x / 60f;
-                    wave.lineTo(px, top + (float) Math.sin(x / 7.0 + (charging ? t * (3 + k) : 0) + k * 2) * w / 40);
+                  for (int x = 0; x <= 90; x++) {
+                    float px = w * x / 90f;
+                    double phase = px / w * Math.PI * 3 + (charging ? t * (1.6 + k * 0.7) : 0) + k * 2.4;
+                    wave.lineTo(px, top + (float) Math.sin(phase) * w / 55);
                   }
                   wave.lineTo(w, w);
-                  p.setColor(k == 0 ? 0x3338BDF8 : 0x4434D399);
+                  wave.close();
+                  // intersect keeps the round edge smooth
+                  wave.op(circle, Path.Op.INTERSECT);
+                  p.setColor(k == 0 ? 0x2238BDF8 : 0x2A34D399);
                   c.drawPath(wave, p);
                 }
-                c.restore();
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeWidth(line);
                 p.setColor(LINE);
                 c.drawCircle(m, m, r, p);
+                c.save();
+                c.rotate(-90, m, m);
                 p.setShader(new SweepGradient(m, m,
                     new int[]{0xFF38BDF8, GREEN, 0xFFA78BFA, 0xFF38BDF8}, null));
-                c.save();
-                c.rotate(charging ? (float) (t * 90 % 360) : 0, m, m);
-                // soft glow, then the bright arc
-                p.setStrokeWidth(line * 2.2f);
-                p.setAlpha(charging ? 40 + (int) (30 * Math.sin(t * 4)) : 0);
-                c.drawArc(m - r, m - r, m + r, m + r, 0, pct * 3.6f, false, p);
+                if (charging) {
+                  p.setStrokeWidth(line * 1.5f);
+                  p.setAlpha(30 + (int) (20 * Math.sin(t * 2.5)));
+                  c.drawArc(m - r, m - r, m + r, m + r, 0, shown * 3.6f, false, p);
+                }
                 p.setAlpha(255);
                 p.setStrokeWidth(line);
-                c.drawArc(m - r, m - r, m + r, m + r, 0, pct * 3.6f, false, p);
-                c.restore();
+                c.drawArc(m - r, m - r, m + r, m + r, 0, shown * 3.6f, false, p);
                 p.setShader(null);
                 p.setStyle(Paint.Style.FILL);
-                if (charging) for (int k = 0; k < 8; k++) {
-                  double a = t * 1.5 + k * Math.PI / 4;
-                  p.setColor(k % 2 == 0 ? GREEN : 0xFF38BDF8);
-                  c.drawCircle(m + (float) Math.cos(a) * (m - line / 2), m + (float) Math.sin(a) * (m - line / 2),
-                      line / 6 + line / 10 * (float) Math.sin(t * 5 + k), p);
+                if (charging) {
+                  // a light that runs along the filled part
+                  double a = Math.toRadians(shown * 3.6 * ((t / 1.8) % 1.0));
+                  p.setColor(0xCCFFFFFF);
+                  c.drawCircle(m + (float) Math.cos(a) * r, m + (float) Math.sin(a) * r, line / 4, p);
+                  for (int k = 0; k < 6; k++) {
+                    double b = t * 0.8 + k * Math.PI / 3;
+                    p.setColor(k % 2 == 0 ? GREEN : 0xFF38BDF8);
+                    c.drawCircle(m + (float) Math.cos(b) * (m - line / 2), m + (float) Math.sin(b) * (m - line / 2),
+                        line / 7, p);
+                  }
                 }
+                c.restore();
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setColor(WHITE);
                 p.setTypeface(Typeface.DEFAULT_BOLD);
                 p.setTextSize(w / 4.8f);
+                p.setShadowLayer(w / 40, 0, 0, BG);
                 c.drawText(big, m, m + w / 20, p);
                 p.setTypeface(Typeface.DEFAULT);
                 p.setTextSize(w / 13);
                 c.drawText(charging ? "⚡ watts" : "watts", m, m + w / 6, p);
-                if (charging) postInvalidateDelayed(32);
+                p.clearShadowLayer();
+                if (charging || Math.abs(pct - shown) > 0.5f) postInvalidateOnAnimation();
               }
             }
 
@@ -647,7 +665,8 @@ jobs:
               double amp = raw >= Integer.MAX_VALUE ? 0 : raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
               long t = System.currentTimeMillis();
 
-              if (on && pct < lastPct) {
+              // a small dip while charging (phone in use) is not an interruption
+            if (on && pct < lastPct - 5) {
                 now += "\nRecording was interrupted";
                 on = false;
                 save();
@@ -681,7 +700,7 @@ jobs:
               }
               if (!plugged) {
                 on = false;
-                now += "\nEnded at " + pct + "% · total +" + (pct - startPct) + "% in " + time(t - startTime);
+                now += "\nEnded at " + pct + "% · total " + (pct >= startPct ? "+" : "") + (pct - startPct) + "% in " + time(t - startTime);
                 save();
               }
             }
@@ -923,6 +942,18 @@ jobs:
               card.setPadding((int) (16 * d), (int) (14 * d), (int) (16 * d), (int) (14 * d));
 
               String[] lines = block.split("\n");
+              // sessions of 2% or less become one line
+              java.util.regex.Matcher small = Pattern.compile("(?:used |total [+]?)(-?[0-9]+)% in (.+)").matcher(block);
+              if (small.find() && Integer.parseInt(small.group(1)) <= 2) {
+                TextView t = new TextView(c);
+                t.setText(lines[0] + "\n" + small.group(1) + "% in " + small.group(2));
+                t.setTextSize(13);
+                t.setTextColor(GREY);
+                card.addView(t);
+                show(page, card, order, d);
+                return;
+              }
+              boolean captioned = false;
               float maxTime = 1, maxWatt = 1, maxApp = 0.1f;
               for (String s : lines) {
                 if (s.contains("\t")) maxApp = Math.max(maxApp, number(s, "~([0-9.]+)%"));
@@ -931,7 +962,7 @@ jobs:
                   maxWatt = Math.max(maxWatt, number(s, "([0-9.]+) W"));
                 }
               }
-              int delay = order * 120;
+              int delay = Math.min(order, 5) * 120;
               for (int k = 0; k < lines.length; k++) {
                 String s = lines[k];
                 if (s.startsWith("Screen on:") && k + 1 < lines.length) {
@@ -939,6 +970,14 @@ jobs:
                   card.addView(donut, new LinearLayout.LayoutParams(-1, (int) (130 * d)));
                   donut.start(delay);
                 } else if (s.contains("\t") || s.contains("→")) {
+                  if (!captioned && !s.contains("\t")) {
+                    captioned = true;
+                    TextView hint = new TextView(c);
+                    hint.setText(s.contains(" W") ? "Bar length = charging watts" : "Bar length = time taken");
+                    hint.setTextSize(11);
+                    hint.setTextColor(GREY);
+                    card.addView(hint);
+                  }
                   Bar bar = new Bar(c);
                   if (s.contains("\t")) {
                     String[] p = s.split("\t");
@@ -969,16 +1008,21 @@ jobs:
                   card.addView(t);
                 }
               }
+                show(page, card, order, d);
+            }
+            
+            static void show(LinearLayout page, View card, int order, float d) {
               LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
               lp.setMargins(0, (int) (12 * d), 0, 0);
+              if (!(card.getBackground() == null)) card.setMinimumHeight((int) (48 * d));
               page.addView(card, lp);
               card.setAlpha(0);
               card.setTranslationY(60 * d);
-              card.animate().alpha(1).translationY(0).setStartDelay(order * 120L).setDuration(450)
+              card.animate().alpha(1).translationY(0).setStartDelay(Math.min(order, 5) * 120L).setDuration(450)
                   .setInterpolator(new DecelerateInterpolator()).start();
             }
 
-            static float number(String s, String pattern) {
+          static float number(String s, String pattern) {
               Matcher m = Pattern.compile(pattern).matcher(s);
               return m.find() ? Float.parseFloat(m.group(1)) : 0;
             }
@@ -1040,17 +1084,18 @@ jobs:
               final String on, off;
               Donut(Context c, String on, String off) { super(c); this.on = on; this.off = off; }
               @Override protected void onDraw(Canvas c) {
-                float a = number(on, ", ([0-9]+)%"), b = number(off, ", ([0-9]+)%"), total = Math.max(1, a + b);
+                float a = number(on, ", ([0-9]+)%"), b = number(off, ", ([0-9]+)%");
                 float size = getHeight(), line = 14 * d, pad = line;
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(line);
                 p.setColor(TRACK);
                 c.drawArc(pad, pad, size - pad, size - pad, 0, 360, false, p);
                 p.setColor(GREEN);
-                c.drawArc(pad, pad, size - pad, size - pad, -90, 360 * a / total * grow, false, p);
+                // only the used part of the ring is coloured
+              float from = -90 - 180 * (1 - grow), on1 = 3.6f * a * grow;
+              c.drawArc(pad, pad, size - pad, size - pad, from, on1, false, p);
                 p.setColor(BLUE);
-                c.drawArc(pad, pad, size - pad, size - pad, -90 + 360 * a / total * grow,
-                    360 * b / total * grow, false, p);
+                c.drawArc(pad, pad, size - pad, size - pad, from + on1, Math.min(360 - on1, 3.6f * b * grow), false, p);
                 p.setStyle(Paint.Style.FILL);
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setColor(WHITE);
