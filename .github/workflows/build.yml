@@ -13,6 +13,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Ensure Android SDK 35
+        run: |
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
       - name: Write app files
         run: |
           mkdir -p app/src/main/java/com/ps/wattmeter
@@ -63,6 +66,7 @@ jobs:
               </intent>
             </queries>
             <application android:label="Watt Meter" android:icon="@mipmap/ic_launcher"
+                android:roundIcon="@mipmap/ic_launcher"
                 android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -91,7 +95,6 @@ jobs:
           import android.content.*;
           import android.graphics.*;
           import android.graphics.drawable.GradientDrawable;
-          import android.media.*;
           import android.os.*;
           import android.view.*;
           import android.widget.*;
@@ -179,9 +182,13 @@ jobs:
               if (Build.VERSION.SDK_INT >= 33)
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
               startForegroundService(new Intent(this, HistoryService.class));
-              if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))
+              SharedPreferences batteryPrefs = getSharedPreferences("cfg", MODE_PRIVATE);
+              if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())
+                  && !batteryPrefs.getBoolean("asked_battery", false)) {
+                batteryPrefs.edit().putBoolean("asked_battery", true).apply();
                 startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     android.net.Uri.parse("package:" + getPackageName())));
+              }
             }
 
             private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -273,7 +280,10 @@ jobs:
             }
               LinearLayout r = row();
               r.setPadding(0, dp(12), 0, 0);
-              r.addView(button("Clear all", v -> { p.edit().remove("h").apply(); d.dismiss(); }), cell());
+              r.addView(button("Clear all", v -> {
+                startForegroundService(new Intent(this, HistoryService.class).setAction("clear"));
+                d.dismiss();
+              }), cell());
               r.addView(button("Close", v -> d.dismiss()), cell());
               page.addView(r);
               d.setContentView(scroll(page));
@@ -299,8 +309,14 @@ jobs:
               gauge.invalidate();
               String saved = getSharedPreferences("graph", MODE_PRIVATE).getString("w", "");
               String[] parts = saved.isEmpty() ? new String[0] : saved.split(",");
-              float[] data = new float[parts.length];
-              for (int k = 0; k < parts.length; k++) data[k] = Float.parseFloat(parts[k]);
+              // ignore malformed segments so a corrupt pref can't crash the app every second
+              float[] parsed = new float[parts.length];
+              int n = 0;
+              for (String s : parts) {
+                try { parsed[n++] = Float.parseFloat(s); } catch (NumberFormatException ignored) { }
+              }
+              float[] data = new float[n];
+              System.arraycopy(parsed, 0, data, 0, n);
               graph.data = data;
               graph.invalidate();
               level.setText(pct + "%");
@@ -335,10 +351,14 @@ jobs:
               long counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
               double left = counter < 20000 ? counter : counter / 1000.0;   // mAh
               double full = pct > 0 ? left * 100 / pct : 0;
-              // Low percentages give rough numbers, so only save readings from 50% up
-              if (pct >= 50 && full > design * 0.5 && full < design * 1.2)
-                cfg.edit().putFloat("full", (float) full).apply();
+              // Low percentages give rough numbers, so only save readings from 50% up,
+              // and only when the value moved enough to be worth a write (saves ~100x I/O).
               float kept = cfg.getFloat("full", 0);
+              if (pct >= 50 && full > design * 0.5 && full < design * 1.2
+                  && Math.abs(full - kept) > design * 0.02) {
+                kept = (float) full;
+                cfg.edit().putFloat("full", kept).apply();
+              }
               int cycles = i.getIntExtra("android.os.extra.CYCLE_COUNT", -1);
               boolean good = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0) == BatteryManager.BATTERY_HEALTH_GOOD;
               health.setText((kept > 0 ? Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept
@@ -371,7 +391,7 @@ jobs:
                 d.dismiss();
                 startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
               }), gap());
-            else Charts.add(this, page, apps, 0);
+            else if (apps.contains("\t")) Charts.add(this, page, apps, 0);
             String all = Drain.report(this);
             if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
             int order = 1;
@@ -590,7 +610,11 @@ jobs:
               Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
               if (i == null) return;
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-              if (!plugged && !wasPlugged && ticks % 15 != 0) { alarm(false, 0, i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0); ticks++; return; }
+              if (!plugged && !wasPlugged && ticks % 15 != 0) {
+                alarm(false, 0, i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0);
+                ticks++;
+                return;
+              }
               wasPlugged = plugged;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -723,10 +747,15 @@ jobs:
 
             @Override public int onStartCommand(Intent i, int f, int id) {
                 if (i != null && "stop".equals(i.getAction())) stopAlarm();
+                if (i != null && "clear".equals(i.getAction())) {
+                  old = ""; now = ""; on = false;
+                  getSharedPreferences("graph", MODE_PRIVATE).edit().clear().apply();
+                  save();
+                }
                 return START_STICKY;
               }
             @Override public IBinder onBind(Intent i) { return null; }
-            @Override public void onDestroy() { handler.removeCallbacks(live); unregisterReceiver(receiver); unregisterReceiver(screen); super.onDestroy(); }
+            @Override public void onDestroy() { stopAlarm(); handler.removeCallbacks(live); unregisterReceiver(receiver); unregisterReceiver(screen); super.onDestroy(); }
           }
           EOF
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
@@ -779,7 +808,7 @@ jobs:
               return micro ? raw / 1000000.0 : raw / 1000.0;
             }
 
-            static synchronized void update(Context c, Intent i) {
+            static void update(Context c, Intent i) {
               if (i == null) return;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -792,6 +821,8 @@ jobs:
 
               if (!active) {
                 if (plugged) return;
+                // clear() wipes the old per-session keys; the previous "old" is
+                // re-put via the pre-clear read on the same line.
                 e.clear().putString("old", p.getString("old", "")).putBoolean("active", true)
                     .putInt("start", pct).putInt("last", pct).putInt("mark", pct)
                     .putLong("startT", now).putLong("lastT", now).putLong("markT", now)
@@ -854,7 +885,14 @@ jobs:
               long to = p.getBoolean("active", false) ? now : p.getLong("lastT", now);
               android.app.usage.UsageEvents events = c.getSystemService(
                   android.app.usage.UsageStatsManager.class).queryEvents(from, to);
-              if (events == null || !events.hasNextEvent()) return null;
+              if (events == null) return null;
+              // Some OEMs report MODE_DEFAULT even after the user granted access, so
+              // trust the events themselves when they exist and only fall back to the
+              // AppOps mode for the "empty" case.
+              int mode = ((AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE)).checkOpNoThrow(
+                  AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), c.getPackageName());
+              if (mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED) return null;
+              if (!events.hasNextEvent() && mode != AppOpsManager.MODE_ALLOWED) return null;
               android.app.usage.UsageEvents.Event e = new android.app.usage.UsageEvents.Event();
               Map<String, Long> total = new HashMap<>();
               String open = null;
@@ -862,8 +900,10 @@ jobs:
               while (events.hasNextEvent()) {
                 events.getNextEvent(e);
                 int type = e.getEventType();
-                boolean resumed = type == 1;                    // app came to front
-                boolean closed = type == 2 && e.getPackageName().equals(open) || type == 16;  // left or screen off
+                boolean resumed = type == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED;
+                boolean closed = (type == android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED
+                    && e.getPackageName().equals(open))
+                    || type == android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE;
                 if (open != null && (resumed || closed)) {
                   total.merge(open, e.getTimeStamp() - since, Long::sum);
                   sum += e.getTimeStamp() - since;
@@ -957,7 +997,7 @@ jobs:
               String[] lines = block.split("\n");
               // sessions of 2% or less become one line
               java.util.regex.Matcher small = Pattern.compile("(?:used |total [+]?)(-?[0-9]+)% in (.+)").matcher(block);
-              if (small.find() && Integer.parseInt(small.group(1)) <= 2) {
+              if (small.find() && Integer.parseInt(small.group(1)) >= 0 && Integer.parseInt(small.group(1)) <= 2) {
                 TextView t = new TextView(c);
                 t.setText(lines[0] + "\n" + small.group(1) + "% in " + small.group(2));
                 t.setTextSize(13);
@@ -1027,7 +1067,7 @@ jobs:
             static void show(LinearLayout page, View card, int order, float d) {
               LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
               lp.setMargins(0, (int) (12 * d), 0, 0);
-              if (!(card.getBackground() == null)) card.setMinimumHeight((int) (48 * d));
+              if (card.getBackground() != null) card.setMinimumHeight((int) (48 * d));
               page.addView(card, lp);
               card.setAlpha(0);
               card.setTranslationY(60 * d);
