@@ -290,7 +290,7 @@ jobs:
               double t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
               long raw = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
-              double a = raw >= Integer.MAX_VALUE ? 0 : raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
+              double a = Drain.amps(this, raw);
               double w = v * a;
 
               gauge.big = plugged ? String.format("%.1f", w) : "--";
@@ -597,7 +597,7 @@ jobs:
               double temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
               long raw = Math.abs((long) getSystemService(BatteryManager.class)
                   .getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
-              double amp = raw >= Integer.MAX_VALUE ? 0 : raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
+              double amp = Drain.amps(this, raw);
               double w = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0 * amp;
               if (plugged && on && ticks % 5 == 0) {
                 SharedPreferences g = getSharedPreferences("graph", MODE_PRIVATE);
@@ -662,7 +662,7 @@ jobs:
               double temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
               BatteryManager bm = getSystemService(BatteryManager.class);
               long raw = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
-              double amp = raw >= Integer.MAX_VALUE ? 0 : raw < 20000 ? raw / 1000.0 : raw / 1000000.0;
+              double amp = Drain.amps(this, raw);
               long t = System.currentTimeMillis();
 
               // a small dip while charging (phone in use) is not an interruption
@@ -766,6 +766,19 @@ jobs:
 
           /** Records how the battery drains between two charges. */
           class Drain {
+            // Android documents microamps, but some phones report milliamps.
+            // Once a large value is seen, remember that this phone uses microamps.
+            static double amps(Context c, long raw) {
+              if (raw >= Integer.MAX_VALUE) return 0;
+              SharedPreferences p = c.getSharedPreferences("unit", Context.MODE_PRIVATE);
+              boolean micro = p.getBoolean("micro", false);
+              if (!micro && raw > 20000) {
+                micro = true;
+                p.edit().putBoolean("micro", true).apply();
+              }
+              return micro ? raw / 1000000.0 : raw / 1000.0;
+            }
+
             static synchronized void update(Context c, Intent i) {
               if (i == null) return;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
@@ -1137,6 +1150,7 @@ jobs:
           name: WattMeter-APK
           path: WattMeter.apk
       - name: Publish APK for direct download
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
