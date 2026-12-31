@@ -46,7 +46,7 @@ jobs:
               minSdk 28
               targetSdk 35
               versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-              versionName '1.0'
+              versionName '2.0'
             }
           }
           EOF
@@ -65,7 +65,7 @@ jobs:
                 <category android:name="android.intent.category.LAUNCHER"/>
               </intent>
             </queries>
-            <application android:label="Watt Meter" android:icon="@mipmap/ic_launcher"
+            <application android:label="PulseCharge" android:icon="@mipmap/ic_launcher"
                 android:roundIcon="@mipmap/ic_launcher"
                 android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
@@ -91,6 +91,7 @@ jobs:
           cat > app/src/main/java/com/ps/wattmeter/MainActivity.java <<'EOF'
           package com.ps.wattmeter;
 
+          import android.animation.ObjectAnimator;
           import android.app.*;
           import android.content.*;
           import android.graphics.*;
@@ -100,20 +101,36 @@ jobs:
           import android.widget.*;
 
           public class MainActivity extends Activity {
-            static final int BG = 0xFF060810;
-            static final int CARD_TOP = 0xFF1A2332, CARD_BOT = 0xFF0F1520;
-            static final int LINE = 0xFF283546;
-            static final int WHITE = 0xFFF8FAFC, GREY = 0xFF94A3B8;
-            static final int GREEN = 0xFF34D399, BLUE = 0xFF38BDF8;
-            static final int PURPLE = 0xFFA78BFA, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6;
+            static final int BG_DEEP = 0xFF030A06;
+            static final int BG_SURFACE = 0xFF07140D;
+            static final int TEXT_WHITE = 0xFFFFFFFF;
+            static final int TEXT_MUTED = 0xFF8EA397;
+            static final int ACCENT_GREEN = 0xFF00FF66;
+            static final int ACCENT_GREEN2 = 0xFF39FF14;
+            static final int ACCENT_RED = 0xFFFF453A;
+            static final int ACCENT_RED2 = 0xFFFF6B4A;
+            static final int ACCENT_AMBER = 0xFFFBBF24;
+            static final int ACCENT_AMBER2 = 0xFFF59E0B;
+            static final int ACCENT_GREY = 0xFF94A3B8;
+            static final int ACCENT_GREY2 = 0xFFCBD5E1;
+            static final int CARD_BG = 0x0AFFFFFF;
+            static final int CARD_BORDER = 0x14FFFFFF;
+
+            static final int THEME_GREEN = 0, THEME_RED = 1, THEME_AMBER = 2, THEME_GREY = 3;
 
             private final Handler handler = new Handler(Looper.getMainLooper());
-            private Ring gauge;
-            private Graph graph;
-            private TextView level, temp, volt, amp, eta, status;
+            private EnergySphere sphere;
+            private Sparkline sparkline;
+            private TextView timeRemaining, statusText;
+            private View statusDot;
+            private LinearLayout statusPill;
+            private ObjectAnimator pulseAnim;
+            private TextView wattageVal, tempVal, voltVal, currentVal;
+            private TextView healthMain, healthSub, peakVal;
+            private TextView sparkPeak;
             private final TextView[] chips = new TextView[3];
             private int limit = 80;
-            private TextView health, peak;
+            private int lastTheme = -1;
 
             private final Runnable tick = new Runnable() {
               public void run() { update(); handler.postDelayed(this, 1000); }
@@ -122,68 +139,71 @@ jobs:
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
               getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-              getWindow().setStatusBarColor(BG);
-              getWindow().setNavigationBarColor(BG);
+              getWindow().setStatusBarColor(BG_DEEP);
+              getWindow().setNavigationBarColor(BG_DEEP);
 
               LinearLayout page = column();
 
-              LinearLayout header = row();
-              header.setGravity(Gravity.CENTER_VERTICAL);
-              View logo = new View(this);
-              GradientDrawable logoBg = new GradientDrawable(
-                  GradientDrawable.Orientation.TL_BR, new int[]{GREEN, BLUE});
-              logoBg.setShape(GradientDrawable.OVAL);
-              logo.setBackground(logoBg);
-              header.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
-              LinearLayout titleBox = new LinearLayout(this);
-              titleBox.setOrientation(LinearLayout.VERTICAL);
-              LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
-              tp.setMargins(dp(12), 0, 0, 0);
-              titleBox.addView(label("Watt Meter", 22, WHITE, true));
-              titleBox.addView(label("Live charging monitor", 12, GREY, false));
-              header.addView(titleBox, tp);
-              page.addView(header);
+              // Header
+              page.addView(buildHeader());
 
-              gauge = new Ring(this);
-              int size = getResources().getDisplayMetrics().widthPixels * 3 / 4;
-              LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(size, size);
-              g.gravity = Gravity.CENTER_HORIZONTAL;
-              g.setMargins(0, dp(16), 0, dp(8));
-              page.addView(gauge, g);
-
-              status = label("", 13, GREEN, true);
-              status.setGravity(Gravity.CENTER);
-              status.setPadding(dp(18), dp(8), dp(18), dp(8));
-              LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
+              // Sphere
+              sphere = new EnergySphere(this);
+              int size = (int) (getResources().getDisplayMetrics().widthPixels * 0.72f);
+              LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(size, size);
               sp.gravity = Gravity.CENTER_HORIZONTAL;
               sp.setMargins(0, dp(4), 0, dp(4));
-              page.addView(status, sp);
+              page.addView(sphere, sp);
 
-              graph = new Graph(this);
-              LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-1, dp(150));
-              gp.setMargins(dp(4), dp(12), dp(4), dp(4));
-              page.addView(graph, gp);
-
-              LinearLayout r1 = row(), r2 = row();
-              level = tile(r1, "BATTERY", GREEN, 26);
-              temp = tile(r1, "TEMPERATURE", AMBER, 22);
-              volt = tile(r2, "VOLTAGE", BLUE, 22);
-              amp = tile(r2, "CURRENT", PURPLE, 22);
+              // 2x2 grid
+              LinearLayout r1 = row();
+              wattageVal = glassCard(r1, "WATTAGE", "W");
+              tempVal = glassCard(r1, "TEMP", "°C");
               page.addView(r1);
+              LinearLayout r2 = row();
+              voltVal = glassCard(r2, "VOLTAGE", "V");
+              currentVal = glassCard(r2, "CURRENT", "A");
               page.addView(r2);
 
-              LinearLayout r3 = row();
-              eta = tile(r3, "TIME TO FULL / TIME LEFT", BLUE, 18);
-              page.addView(r3);
-              LinearLayout r6 = row(), r7 = row();
-              health = tile(r6, "BATTERY HEALTH · tap to set", PINK, 15);
-              ((View) health.getParent()).setOnClickListener(v -> askCapacity());
-              peak = tile(r7, "PEAK POWER RECORD", GREEN, 22);
-              page.addView(r6);
-              page.addView(r7);
+              // Sparkline card
+              LinearLayout spCard = cardBox();
+              LinearLayout spHeader = row();
+              spHeader.setGravity(Gravity.CENTER_VERTICAL);
+              TextView spLabel = titleLabel("POWER CURVE");
+              spHeader.addView(spLabel, new LinearLayout.LayoutParams(0, -2, 1));
+              sparkPeak = label("", 11, ACCENT_GREEN, true);
+              spHeader.addView(sparkPeak);
+              spCard.addView(spHeader);
+              sparkline = new Sparkline(this);
+              LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, dp(72));
+              slp.setMargins(0, dp(10), 0, 0);
+              spCard.addView(sparkline, slp);
+              page.addView(spCard, gap());
 
+              // Health card
+              LinearLayout healthCard = cardBox();
+              healthCard.addView(titleLabel("BATTERY HEALTH · TAP TO SET CAPACITY"));
+              healthMain = label("--", 18, TEXT_WHITE, true);
+              LinearLayout.LayoutParams hmp = new LinearLayout.LayoutParams(-2, -2);
+              hmp.setMargins(0, dp(6), 0, dp(2));
+              healthCard.addView(healthMain, hmp);
+              healthSub = label("", 12, TEXT_MUTED, false);
+              healthCard.addView(healthSub);
+              healthCard.setOnClickListener(v -> askCapacity());
+              page.addView(healthCard, gap());
+
+              // Peak card
+              LinearLayout peakCard = cardBox();
+              peakCard.addView(titleLabel("PEAK POWER RECORD"));
+              peakVal = label("--", 22, ACCENT_GREEN, true);
+              LinearLayout.LayoutParams pvp = new LinearLayout.LayoutParams(-2, -2);
+              pvp.setMargins(0, dp(6), 0, 0);
+              peakCard.addView(peakVal, pvp);
+              page.addView(peakCard, gap());
+
+              // Alarm chips
               limit = getSharedPreferences("cfg", MODE_PRIVATE).getInt("limit", 80);
-              TextView alarmTitle = label("ALARM AT", 11, GREY, true);
+              TextView alarmTitle = titleLabel("ALARM AT");
               alarmTitle.setPadding(dp(6), dp(14), 0, dp(4));
               page.addView(alarmTitle);
               LinearLayout r4 = row();
@@ -192,20 +212,26 @@ jobs:
                 chips[k] = button(value + "%", v -> {
                   limit = value;
                   getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("limit", value).apply();
-                  paint();
+                  paintChips();
                 });
                 r4.addView(chips[k], cell());
               }
               page.addView(r4);
-              paint();
+              paintChips();
 
+              // Action buttons
               LinearLayout r5 = row();
               r5.addView(button("Stop alarm", v -> silence()), cell());
               r5.addView(button("History", v -> showHistory()), cell());
               page.addView(r5);
               page.addView(button("Battery usage & discharge history", v -> showUsage()), gap());
 
-              setContentView(scroll(page));
+              ScrollView sc = new ScrollView(this);
+              sc.setBackgroundColor(BG_DEEP);
+              sc.setFitsSystemWindows(true);
+              sc.addView(page);
+              setContentView(sc);
+
               if (Build.VERSION.SDK_INT >= 33)
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
               startForegroundService(new Intent(this, HistoryService.class));
@@ -216,6 +242,53 @@ jobs:
                 startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     android.net.Uri.parse("package:" + getPackageName())));
               }
+            }
+
+            private LinearLayout buildHeader() {
+              LinearLayout header = row();
+              header.setGravity(Gravity.CENTER_VERTICAL);
+
+              LinearLayout left = new LinearLayout(this);
+              left.setOrientation(LinearLayout.VERTICAL);
+
+              LinearLayout brandRow = new LinearLayout(this);
+              brandRow.setOrientation(LinearLayout.HORIZONTAL);
+              brandRow.setGravity(Gravity.CENTER_VERTICAL);
+              TextView bolt = label("⚡", 14, ACCENT_GREEN, true);
+              brandRow.addView(bolt);
+              TextView brand = label("PULSECHARGE", 13, TEXT_WHITE, true);
+              brand.setLetterSpacing(0.16f);
+              LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+              bp.setMargins(dp(6), 0, 0, 0);
+              brandRow.addView(brand, bp);
+              left.addView(brandRow);
+
+              timeRemaining = label("--", 11, TEXT_MUTED, false);
+              LinearLayout.LayoutParams trp = new LinearLayout.LayoutParams(-2, -2);
+              trp.setMargins(dp(20), dp(2), 0, 0);
+              left.addView(timeRemaining, trp);
+
+              header.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+
+              statusPill = new LinearLayout(this);
+              statusPill.setOrientation(LinearLayout.HORIZONTAL);
+              statusPill.setGravity(Gravity.CENTER_VERTICAL);
+              statusPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+
+              statusDot = new View(this);
+              GradientDrawable dotBg = new GradientDrawable();
+              dotBg.setShape(GradientDrawable.OVAL);
+              dotBg.setColor(ACCENT_GREEN);
+              statusDot.setBackground(dotBg);
+              statusPill.addView(statusDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+
+              statusText = label("--", 12, ACCENT_GREEN, true);
+              LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(-2, -2);
+              stp.setMargins(dp(8), 0, 0, 0);
+              statusPill.addView(statusText, stp);
+
+              header.addView(statusPill);
+              return header;
             }
 
             private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -233,16 +306,6 @@ jobs:
               return r;
             }
 
-            private ScrollView scroll(View child) {
-              ScrollView s = new ScrollView(this);
-              GradientDrawable bg = new GradientDrawable(
-                  GradientDrawable.Orientation.TL_BR, new int[]{0xFF0A121C, BG});
-              s.setBackground(bg);
-              s.setFitsSystemWindows(true);
-              s.addView(child);
-              return s;
-            }
-
             private LinearLayout.LayoutParams cell() {
               LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
               p.setMargins(dp(4), dp(4), dp(4), dp(4));
@@ -251,8 +314,16 @@ jobs:
 
             private LinearLayout.LayoutParams gap() {
               LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(-1, -2);
-              g.setMargins(dp(4), dp(4), dp(4), dp(4));
+              g.setMargins(0, dp(10), 0, 0);
               return g;
+            }
+
+            private GradientDrawable glassBg() {
+              GradientDrawable d = new GradientDrawable();
+              d.setColor(CARD_BG);
+              d.setCornerRadius(dp(20));
+              d.setStroke(dp(1), CARD_BORDER);
+              return d;
             }
 
             private TextView label(String s, int size, int color, boolean bold) {
@@ -260,93 +331,124 @@ jobs:
               t.setText(s);
               t.setTextSize(size);
               t.setTextColor(color);
-              if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+              if (bold) t.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
               return t;
             }
 
-            private TextView tile(LinearLayout parent, String title, int accent, int size) {
+            private TextView titleLabel(String text) {
+              TextView t = label(text, 10, TEXT_MUTED, true);
+              t.setLetterSpacing(0.08f);
+              return t;
+            }
+
+            private LinearLayout cardBox() {
               LinearLayout box = new LinearLayout(this);
               box.setOrientation(LinearLayout.VERTICAL);
-              GradientDrawable bg = new GradientDrawable(
-                  GradientDrawable.Orientation.TL_BR, new int[]{CARD_TOP, CARD_BOT});
-              bg.setCornerRadius(dp(18));
-              bg.setStroke(dp(1), LINE);
-              box.setBackground(bg);
-              box.setPadding(dp(14), dp(12), dp(14), dp(12));
+              box.setBackground(glassBg());
+              box.setPadding(dp(14), dp(14), dp(14), dp(14));
+              return box;
+            }
 
-              LinearLayout titleRow = new LinearLayout(this);
-              titleRow.setOrientation(LinearLayout.HORIZONTAL);
-              titleRow.setGravity(Gravity.CENTER_VERTICAL);
-              View dot = new View(this);
-              GradientDrawable dotBg = new GradientDrawable();
-              dotBg.setShape(GradientDrawable.OVAL);
-              dotBg.setColor(accent);
-              dot.setBackground(dotBg);
-              titleRow.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
-              TextView titleView = label(title, 10, GREY, true);
-              LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
-              tp.setMargins(dp(6), 0, 0, 0);
-              titleRow.addView(titleView, tp);
-              box.addView(titleRow);
+            private TextView glassCard(LinearLayout parent, String title, String unit) {
+              LinearLayout box = cardBox();
+              box.addView(titleLabel(title));
 
-              TextView value = label("--", size, WHITE, true);
-              LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-2, -2);
-              vp.setMargins(0, dp(6), 0, 0);
-              box.addView(value, vp);
+              LinearLayout valueRow = new LinearLayout(this);
+              valueRow.setOrientation(LinearLayout.HORIZONTAL);
+              valueRow.setGravity(Gravity.BOTTOM);
+              valueRow.setPadding(0, dp(6), 0, 0);
 
+              TextView val = label("--", 22, TEXT_WHITE, true);
+              valueRow.addView(val);
+              TextView unitView = label(unit, 12, TEXT_MUTED, true);
+              LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(-2, -2);
+              up.setMargins(dp(4), 0, 0, 0);
+              valueRow.addView(unitView, up);
+
+              box.addView(valueRow);
               parent.addView(box, cell());
-              return value;
+              return val;
             }
 
             private TextView button(String s, View.OnClickListener click) {
-              TextView t = label(s, 14, WHITE, true);
+              TextView t = label(s, 13, TEXT_WHITE, true);
               t.setGravity(Gravity.CENTER);
-              t.setPadding(0, dp(14), 0, dp(14));
-              GradientDrawable bg = new GradientDrawable(
-                  GradientDrawable.Orientation.TL_BR, new int[]{0xFF253040, CARD_TOP});
+              t.setPadding(0, dp(12), 0, dp(12));
+              GradientDrawable bg = new GradientDrawable();
+              bg.setColor(CARD_BG);
               bg.setCornerRadius(dp(16));
-              bg.setStroke(dp(1), LINE);
+              bg.setStroke(dp(1), CARD_BORDER);
               t.setBackground(bg);
               t.setOnClickListener(click);
               return t;
             }
 
-            private void paint() {
+            private void paintChips() {
               for (int k = 0; k < 3; k++) {
                 boolean sel = limit == 80 + k * 10;
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(dp(16));
                 if (sel) {
-                  GradientDrawable bg = new GradientDrawable(
-                      GradientDrawable.Orientation.TL_BR, new int[]{GREEN, 0xFF22C7A8});
-                  bg.setCornerRadius(dp(16));
-                  chips[k].setBackground(bg);
-                  chips[k].setTextColor(BG);
+                  bg.setColor(withAlpha(ACCENT_GREEN, 30));
+                  bg.setStroke(dp(1), withAlpha(ACCENT_GREEN, 80));
+                  chips[k].setTextColor(ACCENT_GREEN);
                 } else {
-                  GradientDrawable bg = new GradientDrawable(
-                      GradientDrawable.Orientation.TL_BR, new int[]{0xFF253040, CARD_TOP});
-                  bg.setCornerRadius(dp(16));
-                  bg.setStroke(dp(1), LINE);
-                  chips[k].setBackground(bg);
-                  chips[k].setTextColor(WHITE);
+                  bg.setColor(CARD_BG);
+                  bg.setStroke(dp(1), CARD_BORDER);
+                  chips[k].setTextColor(TEXT_MUTED);
                 }
+                chips[k].setBackground(bg);
               }
             }
 
-            private void updatePill(int color) {
-              status.setTextColor(color);
+            private void updatePill(int accent) {
+              statusText.setTextColor(accent);
               GradientDrawable bg = new GradientDrawable();
               bg.setCornerRadius(dp(20));
-              bg.setColor((color & 0x00FFFFFF) | 0x28000000);
-              status.setBackground(bg);
+              bg.setColor(withAlpha(accent, 30));
+              bg.setStroke(dp(1), withAlpha(accent, 80));
+              statusPill.setBackground(bg);
+              GradientDrawable dotBg = new GradientDrawable();
+              dotBg.setShape(GradientDrawable.OVAL);
+              dotBg.setColor(accent);
+              statusDot.setBackground(dotBg);
+            }
+
+            private void updatePulse(boolean charging) {
+              if (charging) {
+                if (pulseAnim == null) {
+                  pulseAnim = ObjectAnimator.ofFloat(statusDot, "alpha", 1f, 0.4f, 1f);
+                  pulseAnim.setDuration(1500);
+                  pulseAnim.setRepeatCount(ObjectAnimator.INFINITE);
+                  pulseAnim.start();
+                }
+              } else {
+                if (pulseAnim != null) { pulseAnim.cancel(); pulseAnim = null; }
+                statusDot.setAlpha(0.6f);
+              }
+            }
+
+            private static int withAlpha(int color, int alpha) {
+              return (color & 0x00FFFFFF) | (alpha << 24);
+            }
+
+            private static int accentFor(int theme) {
+              switch (theme) {
+                case THEME_RED: return ACCENT_RED;
+                case THEME_AMBER: return ACCENT_AMBER;
+                case THEME_GREY: return ACCENT_GREY;
+                default: return ACCENT_GREEN;
+              }
             }
 
             private void showHistory() {
               SharedPreferences p = getSharedPreferences("log", MODE_PRIVATE);
               Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
               LinearLayout page = column();
-              page.addView(label("Charging history", 24, WHITE, true));
+              page.addView(label("Charging history", 22, TEXT_WHITE, true));
               String all = p.getString("h", "");
               if (all.isEmpty())
-                page.addView(label("No sessions yet. Plug in your charger.", 15, GREY, false));
+                page.addView(label("No sessions yet. Plug in your charger.", 14, TEXT_MUTED, false));
               else {
                 int order = 0;
                 for (String session : all.split("\n\n")) {
@@ -363,7 +465,10 @@ jobs:
               }), cell());
               r.addView(button("Close", v -> d.dismiss()), cell());
               page.addView(r);
-              d.setContentView(scroll(page));
+              ScrollView sc = new ScrollView(this);
+              sc.setBackgroundColor(BG_DEEP);
+              sc.addView(page);
+              d.setContentView(sc);
               d.show();
             }
 
@@ -380,29 +485,26 @@ jobs:
               double a = Drain.amps(this, raw);
               double w = v * a;
 
-              gauge.big = plugged ? String.format("%.1f", w) : "--";
-              gauge.pct = pct;
-              gauge.charging = plugged;
-              gauge.invalidate();
+              // Theme
+              int theme;
+              if (!plugged) theme = THEME_GREY;
+              else if (pct <= 20) theme = THEME_RED;
+              else if (t >= 42) theme = THEME_AMBER;
+              else theme = THEME_GREEN;
+              lastTheme = theme;
 
-              String saved = getSharedPreferences("graph", MODE_PRIVATE).getString("w", "");
-              String[] parts = saved.isEmpty() ? new String[0] : saved.split(",");
-              float[] parsed = new float[parts.length];
-              int n = 0;
-              for (String s : parts) {
-                try { parsed[n++] = Float.parseFloat(s); } catch (NumberFormatException ignored) { }
-              }
-              float[] data = new float[n];
-              System.arraycopy(parsed, 0, data, 0, n);
-              graph.data = data;
-              graph.invalidate();
+              // Sphere
+              sphere.pct = pct;
+              sphere.charging = plugged && pct < 100;
+              sphere.theme = theme;
+              sphere.subtitle = !plugged ? "Discharging"
+                  : pct >= 100 ? "Optimal • 100%"
+                  : pct <= 20 ? "Urgent charge"
+                  : "Battery charging";
+              sphere.invalidate();
 
-              level.setText(pct + "%");
-              temp.setText(String.format("%.1f °C", t));
-              volt.setText(String.format("%.2f V", v));
-              amp.setText(String.format("%.2f A", a));
-
-              String time = "--";
+              // Time remaining (header subtitle)
+              String eta = "--";
               if (plugged && pct < 100) {
                 long ms = bm.computeChargeTimeRemaining();
                 if (ms <= 0 || ms > 12 * 3600000L) {
@@ -413,17 +515,61 @@ jobs:
                       ? (long) (cap * (100 - pct) / 100 / a * 1.3 * 3600000) : -1;
                 }
                 if (ms > 0 && ms <= 12 * 3600000L)
-                  time = ms >= 3600000 ? (ms / 3600000) + " h " + (ms / 60000 % 60) + " min"
-                      : Math.max(1, ms / 60000) + " min";
+                  eta = ms >= 3600000 ? (ms / 3600000) + "h " + (ms / 60000 % 60) + "m to full"
+                      : Math.max(1, ms / 60000) + " min to full";
+              } else if (plugged && pct >= 100) {
+                eta = "Fully charged";
+              } else if (!plugged) {
+                long counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+                double left = counter < 20000 ? counter : counter / 1000.0;
+                if (a > 0.05 && left > 0) {
+                  double hours = left / 1000 / a;
+                  eta = hours < 100 ? String.format("%.1fh left", hours) : "On battery";
+                } else {
+                  eta = "On battery";
+                }
               }
-              eta.setText(time);
+              timeRemaining.setText(eta);
 
-              if (!plugged) { status.setText("Plug in your charger"); updatePill(GREY); }
-              else if (t >= 42) { status.setText("Battery is hot — let it cool"); updatePill(AMBER); }
-              else if (pct >= 80) { status.setText("Slower charging above 80%"); updatePill(BLUE); }
-              else if (w < 7) { status.setText("Slow charging — check charger"); updatePill(AMBER); }
-              else { status.setText("Charging"); updatePill(GREEN); }
+              // Status pill text
+              String stxt;
+              if (!plugged) stxt = pct <= 20 ? "Low Battery" : "On Battery";
+              else if (pct >= 100) stxt = "Fully Charged";
+              else if (t >= 42) stxt = "Hot";
+              else if (pct >= 80) stxt = "Trickle";
+              else if (w < 7) stxt = "Slow";
+              else stxt = "Charging";
+              statusText.setText(stxt);
+              updatePill(accentFor(theme));
+              updatePulse(plugged && pct < 100);
 
+              // Telemetry tiles
+              wattageVal.setText(String.format("%.1f", w));
+              tempVal.setText(String.format("%.1f", t));
+              voltVal.setText(String.format("%.2f", v));
+              currentVal.setText(String.format("%.2f", a));
+              // Also update the unit colors for accent
+              wattageVal.setTextColor(accentFor(theme));
+
+              // Sparkline
+              String saved = getSharedPreferences("graph", MODE_PRIVATE).getString("w", "");
+              String[] parts = saved.isEmpty() ? new String[0] : saved.split(",");
+              float[] parsed = new float[parts.length];
+              int n = 0;
+              for (String s : parts) {
+                try { parsed[n++] = Float.parseFloat(s); } catch (NumberFormatException ignored) { }
+              }
+              float[] data = new float[n];
+              System.arraycopy(parsed, 0, data, 0, n);
+              sparkline.data = data;
+              sparkline.accent = accentFor(theme);
+              sparkline.invalidate();
+              float peak = 0;
+              for (float f : data) if (f > peak) peak = f;
+              sparkPeak.setText(plugged ? "Peak " + (int) peak + "W" : "Discharging");
+              sparkPeak.setTextColor(accentFor(theme));
+
+              // Health
               SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
               int design = cfg.getInt("design", 6550);
               long counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
@@ -437,24 +583,26 @@ jobs:
               }
               int cycles = i.getIntExtra("android.os.extra.CYCLE_COUNT", -1);
               boolean good = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0) == BatteryManager.BATTERY_HEALTH_GOOD;
-              health.setText((kept > 0 ? Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept
-                      + " of " + design + " mAh" : "Charge above 50% to measure")
-                  + "\nCharge cycles: " + (cycles >= 0 ? cycles : "not reported")
-                  + "\nSystem status: " + (good ? "Good" : "Check battery"));
+              if (kept > 0) {
+                healthMain.setText(Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept
+                    + " of " + design + " mAh");
+              } else {
+                healthMain.setText("Charge above 50% to measure");
+              }
+              healthSub.setText("Cycles: " + (cycles >= 0 ? cycles : "not reported")
+                  + "  ·  " + (good ? "Good" : "Check battery"));
+
+              // Peak
               float best = cfg.getFloat("peak", 0);
               if (plugged && w > best && w < 150) cfg.edit().putFloat("peak", best = (float) w).apply();
-              peak.setText(String.format("%.1f W", best));
-              if (!plugged && a > 0.05 && left > 0) {
-                double hours = left / 1000 / a;
-                if (hours < 100) eta.setText(String.format("%.1f h left at current use", hours));
-              }
+              peakVal.setText(String.format("%.1f W", best));
             }
 
             private void showUsage() {
               Drain.update(this, registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
               Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
               LinearLayout page = column();
-              page.addView(label("Battery usage", 24, WHITE, true));
+              page.addView(label("Battery usage", 22, TEXT_WHITE, true));
               String apps = Drain.apps(this);
               if (apps == null)
                 page.addView(button("Allow usage access to see apps", v -> {
@@ -467,7 +615,10 @@ jobs:
               int order = 1;
               for (String part : all.split("\n\n")) Charts.add(this, page, part, order++);
               page.addView(button("Close", v -> d.dismiss()), gap());
-              d.setContentView(scroll(page));
+              ScrollView sc = new ScrollView(this);
+              sc.setBackgroundColor(BG_DEEP);
+              sc.addView(page);
+              d.setContentView(sc);
               d.show();
             }
 
@@ -497,170 +648,300 @@ jobs:
               handler.removeCallbacks(tick);
             }
 
-            static class Ring extends View {
-              String big = "--";
-              int pct;
-              boolean charging;
-              private float shown = -1;
-              private final Paint p = new Paint(1);
-              Ring(Context c) { super(c); }
-              @Override protected void onDraw(Canvas c) {
-                float w = getWidth(), m = w / 2;
-                float line = w / 24;
-                float r = m - line * 2.2f;
-                double t = SystemClock.uptimeMillis() / 1000.0;
-                shown = shown < 0 ? pct : shown + (pct - shown) * 0.08f;
+            // ============================================================
+            // Energy Sphere View (liquid + waves + bubbles + glass shine)
+            // ============================================================
+            static class EnergySphere extends View {
+              int pct = 0;
+              int theme = THEME_GREEN;
+              boolean charging = false;
+              String subtitle = "";
+              private float shownPct = -1;
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path clip = new Path();
+              private final Path wave = new Path();
+              private long lastFrame = 0;
 
-                if (charging) {
-                  p.setStyle(Paint.Style.STROKE);
-                  for (int k = 0; k < 3; k++) {
-                    double phase = (t * 0.6 + k * 0.5) % 2.0;
-                    float pr = r + line * (0.5f + (float) phase * 1.3f);
-                    p.setStrokeWidth(2);
-                    p.setColor(GREEN);
-                    p.setAlpha((int) (140 * (1 - phase / 2)));
-                    c.drawCircle(m, m, pr, p);
-                  }
+              private static final int BUBBLE_COUNT = 12;
+              private final float[] bX = new float[BUBBLE_COUNT];
+              private final float[] bY = new float[BUBBLE_COUNT];
+              private final float[] bR = new float[BUBBLE_COUNT];
+              private final float[] bSpd = new float[BUBBLE_COUNT];
+              private final float[] bPhase = new float[BUBBLE_COUNT];
+              private boolean bubblesInit = false;
+
+              public EnergySphere(Context c) { super(c); }
+
+              private int accent() {
+                switch (theme) {
+                  case THEME_RED: return ACCENT_RED;
+                  case THEME_AMBER: return ACCENT_AMBER;
+                  case THEME_GREY: return ACCENT_GREY;
+                  default: return ACCENT_GREEN;
                 }
+              }
+              private int accent2() {
+                switch (theme) {
+                  case THEME_RED: return ACCENT_RED2;
+                  case THEME_AMBER: return ACCENT_AMBER2;
+                  case THEME_GREY: return ACCENT_GREY2;
+                  default: return ACCENT_GREEN2;
+                }
+              }
 
-                p.setStyle(Paint.Style.FILL);
-                p.setShader(null);
-                p.setAlpha(255);
-                float in = r - line;
-                Path circle = new Path();
-                circle.addCircle(m, m, in, Path.Direction.CW);
-                float top = m + in - 2 * in * shown / 100f;
-                for (int k = 0; k < 2; k++) {
-                  Path wave = new Path();
-                  wave.moveTo(0, w);
-                  for (int x = 0; x <= 90; x++) {
-                    float px = w * x / 90f;
-                    double phase = px / w * Math.PI * 3 + (charging ? t * (1.6 + k * 0.7) : 0) + k * 2.4;
-                    wave.lineTo(px, top + (float) Math.sin(phase) * w / 55);
+              @Override protected void onDraw(Canvas canvas) {
+                float w = getWidth(), h = getHeight();
+                if (w == 0 || h == 0) return;
+                float cx = w / 2f, cy = h / 2f;
+                float radius = Math.min(w, h) / 2f * 0.80f;
+
+                long now = SystemClock.uptimeMillis();
+                float dt = lastFrame == 0 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
+                lastFrame = now;
+                double t = now / 1000.0;
+
+                shownPct = shownPct < 0 ? pct : shownPct + (pct - shownPct) * 0.12f;
+
+                int ac = accent(), ac2 = accent2();
+
+                // 1. Ambient aura
+                float auraR = radius * (1.16f + (float) Math.sin(t * 1.8) * 0.03f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new RadialGradient(cx, cy, auraR,
+                    new int[] { withAlpha(ac, charging ? 90 : 30), withAlpha(ac, 0) },
+                    new float[] { 0f, 1f }, Shader.TileMode.CLAMP));
+                canvas.drawCircle(cx, cy, auraR, paint);
+                paint.setShader(null);
+
+                // 2. Sphere dark glass body
+                paint.setShader(new RadialGradient(
+                    cx - radius * 0.35f, cy - radius * 0.4f, radius * 1.4f,
+                    new int[] { 0x1FFFFFFF, 0xFF0A1A11, 0xFF020604 },
+                    new float[] { 0f, 0.55f, 1f }, Shader.TileMode.CLAMP));
+                canvas.drawCircle(cx, cy, radius, paint);
+                paint.setShader(null);
+
+                // 3. Liquid + waves + bubbles (clipped)
+                clip.reset();
+                clip.addCircle(cx, cy, radius * 0.97f, Path.Direction.CW);
+                canvas.save();
+                canvas.clipPath(clip);
+
+                float liquidH = radius * 2f * (shownPct / 100f);
+                float liquidTop = cy + radius - liquidH;
+
+                // Liquid gradient
+                paint.setShader(new LinearGradient(0, liquidTop, 0, cy + radius,
+                    new int[] { ac, ac2, withAlpha(ac, 120) },
+                    new float[] { 0f, 0.45f, 1f }, Shader.TileMode.CLAMP));
+                canvas.drawRect(cx - radius, liquidTop, cx + radius, cy + radius, paint);
+                paint.setShader(null);
+
+                // Waves
+                if (charging && shownPct > 0.5) {
+                  float amp = radius * 0.05f;
+                  float diam = radius * 2f;
+
+                  // Back wave (moves left, subtle)
+                  wave.reset();
+                  wave.moveTo(cx - radius, liquidTop);
+                  for (float x = 0; x <= diam; x += 5) {
+                    float py = liquidTop + (float) Math.sin((x / diam) * Math.PI * 3
+                        + (float) (t * 1.7)) * amp * 0.75f;
+                    wave.lineTo(cx - radius + x, py);
                   }
-                  wave.lineTo(w, w);
+                  wave.lineTo(cx + radius, cy + radius);
+                  wave.lineTo(cx - radius, cy + radius);
                   wave.close();
-                  wave.op(circle, Path.Op.INTERSECT);
-                  p.setColor(k == 0 ? 0x2238BDF8 : 0x2A34D399);
-                  c.drawPath(wave, p);
+                  paint.setColor(withAlpha(ac2, 120));
+                  canvas.drawPath(wave, paint);
+
+                  // Front wave (moves right, bold)
+                  wave.reset();
+                  wave.moveTo(cx - radius, liquidTop);
+                  for (float x = 0; x <= diam; x += 5) {
+                    float py = liquidTop + (float) Math.sin((x / diam) * Math.PI * 3
+                        - (float) (t * 2.6)) * amp;
+                    wave.lineTo(cx - radius + x, py);
+                  }
+                  wave.lineTo(cx + radius, cy + radius);
+                  wave.lineTo(cx - radius, cy + radius);
+                  wave.close();
+                  paint.setColor(withAlpha(ac, 210));
+                  canvas.drawPath(wave, paint);
                 }
 
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeCap(Paint.Cap.ROUND);
-                p.setStrokeWidth(line);
-                p.setColor(LINE);
-                c.drawCircle(m, m, r, p);
+                // Bubbles
+                if (charging && shownPct > 8) {
+                  if (!bubblesInit) initBubbles(cx, cy, radius);
+                  for (int i = 0; i < BUBBLE_COUNT; i++) {
+                    bY[i] -= bSpd[i] * dt * radius * 2f;
+                    bX[i] += (float) Math.sin(t * 2.5 + bPhase[i]) * radius * 0.02f * dt * 10f;
+                    if (bY[i] < liquidTop) {
+                      bY[i] = cy + radius;
+                      bX[i] = cx + (float) (Math.random() * radius * 1.3 - radius * 0.65);
+                    }
+                    paint.setColor(withAlpha(0xFFFFFF, 150));
+                    canvas.drawCircle(bX[i], bY[i], bR[i], paint);
+                  }
+                }
 
-                c.save();
-                c.rotate(-90, m, m);
-                p.setShader(new SweepGradient(m, m,
-                    new int[]{BLUE, GREEN, PURPLE, PINK, BLUE}, null));
+                // 4. Specular highlight top-left
+                paint.setShader(new RadialGradient(
+                    cx - radius * 0.32f, cy - radius * 0.52f, radius * 0.7f,
+                    new int[] { 0x45FFFFFF, 0x00FFFFFF },
+                    new float[] { 0f, 1f }, Shader.TileMode.CLAMP));
+                RectF hl = new RectF(cx - radius * 0.62f, cy - radius * 0.9f,
+                    cx + radius * 0.32f, cy - radius * 0.38f);
+                canvas.drawOval(hl, paint);
+                paint.setShader(null);
+
+                canvas.restore();
+
+                // 5. Border stroke
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(radius * 0.018f);
+                paint.setColor(withAlpha(ac, charging ? 100 : 60));
+                canvas.drawCircle(cx, cy, radius * 0.985f, paint);
+                paint.setStyle(Paint.Style.FILL);
+
+                // 6. Center text
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+                paint.setColor(TEXT_WHITE);
+                paint.setTextSize(radius * 0.60f);
+                paint.setShadowLayer(radius * 0.06f, 0, radius * 0.012f, 0xCC000000);
+                String pctStr = String.valueOf((int) Math.round(shownPct));
+                canvas.drawText(pctStr, cx - radius * 0.05f, cy + radius * 0.15f, paint);
+                paint.clearShadowLayer();
+
+                // % symbol
+                paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                paint.setTextSize(radius * 0.24f);
+                paint.setColor(withAlpha(0xFFFFFF, 200));
+                canvas.drawText("%", cx + radius * 0.24f, cy + radius * 0.06f, paint);
+
+                // Bolt (top of percent, only when charging)
                 if (charging) {
-                  p.setStrokeWidth(line * 1.8f);
-                  p.setAlpha(50 + (int) (30 * Math.sin(t * 2.5)));
-                  c.drawArc(m - r, m - r, m + r, m + r, 0, shown * 3.6f, false, p);
+                  Path bolt = new Path();
+                  float bx = cx, by = cy - radius * 0.32f;
+                  float s = radius * 0.16f;
+                  bolt.moveTo(bx - s * 0.35f, by + s * 0.4f);
+                  bolt.lineTo(bx + s * 0.15f, by + s * 0.4f);
+                  bolt.lineTo(bx - s * 0.05f, by + s * 1.15f);
+                  bolt.lineTo(bx + s * 0.45f, by - s * 0.1f);
+                  bolt.lineTo(bx - s * 0.1f, by - s * 0.1f);
+                  bolt.lineTo(bx + s * 0.1f, by - s * 0.7f);
+                  bolt.close();
+                  paint.setColor(0xFFFFFFFF);
+                  canvas.drawPath(bolt, paint);
                 }
-                p.setAlpha(255);
-                p.setStrokeWidth(line);
-                c.drawArc(m - r, m - r, m + r, m + r, 0, shown * 3.6f, false, p);
 
-                p.setShader(null);
-                p.setStyle(Paint.Style.FILL);
-                if (charging) {
-                  double a = Math.toRadians(shown * 3.6 * ((t / 1.8) % 1.0));
-                  p.setColor(0xFFFFFFFF);
-                  c.drawCircle(m + (float) Math.cos(a) * r, m + (float) Math.sin(a) * r, line / 3, p);
+                // Subtitle
+                paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                paint.setTextSize(radius * 0.13f);
+                paint.setColor(withAlpha(0xFFFFFF, 200));
+                paint.setLetterSpacing(0.08f);
+                canvas.drawText(subtitle, cx, cy + radius * 0.42f, paint);
+                paint.setLetterSpacing(0f);
+
+                if (charging || Math.abs(shownPct - pct) > 0.3f) postInvalidateOnAnimation();
+              }
+
+              private void initBubbles(float cx, float cy, float radius) {
+                for (int i = 0; i < BUBBLE_COUNT; i++) {
+                  bX[i] = cx + (float) (Math.random() * radius * 1.3 - radius * 0.65);
+                  bY[i] = cy + radius * (float) (Math.random() * 1.2f + 0.1f);
+                  bR[i] = radius * (float) (Math.random() * 0.014 + 0.006);
+                  bSpd[i] = (float) (Math.random() * 0.15 + 0.08);
+                  bPhase[i] = (float) (Math.random() * Math.PI * 2);
                 }
-                c.restore();
+                bubblesInit = true;
+              }
 
-                p.setTextAlign(Paint.Align.CENTER);
-                p.setColor(WHITE);
-                p.setTypeface(Typeface.DEFAULT_BOLD);
-                p.setTextSize(w / 4.5f);
-                p.setShadowLayer(w / 30, 0, 0, 0x5534D399);
-                c.drawText(big, m, m + w / 22, p);
-                p.setTypeface(Typeface.DEFAULT);
-                p.setTextSize(w / 14);
-                p.setColor(GREY);
-                c.drawText(charging ? "watts" : "waiting", m, m + w / 7, p);
-                p.clearShadowLayer();
-
-                if (charging || Math.abs(pct - shown) > 0.5f) postInvalidateOnAnimation();
+              private static int withAlpha(int color, int alpha) {
+                return (color & 0x00FFFFFF) | (alpha << 24);
               }
             }
 
-            static class Graph extends View {
+            // ============================================================
+            // Sparkline (smooth glowing power curve)
+            // ============================================================
+            static class Sparkline extends View {
               float[] data = new float[0];
-              private final Paint p = new Paint(1);
-              Graph(Context c) { super(c); }
-              @Override protected void onDraw(Canvas c) {
-                float w = getWidth(), h = getHeight(), d = getResources().getDisplayMetrics().density;
-                GradientDrawable cardBg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR, new int[]{CARD_TOP, CARD_BOT});
-                cardBg.setCornerRadius(18 * d);
-                cardBg.setStroke((int) d, LINE);
-                cardBg.setBounds(0, 0, (int) w, (int) h);
-                cardBg.draw(c);
+              int accent = ACCENT_GREEN;
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path line = new Path();
+              private final Path area = new Path();
 
-                p.setShader(null);
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(GREY);
-                p.setTextSize(11 * d);
-                float max = 10;
-                for (float v : data) max = Math.max(max, v);
-                c.drawText("POWER THIS SESSION · peak " + (data.length > 0 ? (int) max : 0) + " W",
-                    14 * d, 22 * d, p);
+              public Sparkline(Context c) { super(c); }
+
+              @Override protected void onDraw(Canvas canvas) {
+                float w = getWidth(), h = getHeight();
+                if (w == 0 || h == 0) return;
+                float d = getResources().getDisplayMetrics().density;
+                float padTop = 6 * d, padBottom = 4 * d, padSide = 4 * d;
+                float usableH = h - padTop - padBottom;
+                float usableW = w - padSide * 2;
+
                 if (data.length < 2) {
-                  c.drawText("Graph appears while charging", 14 * d, h / 2, p);
+                  paint.setColor(TEXT_MUTED);
+                  paint.setTextSize(11 * d);
+                  paint.setTextAlign(Paint.Align.CENTER);
+                  canvas.drawText("Power curve appears while charging", w / 2, h / 2, paint);
                   return;
                 }
-                float left = 14 * d, right = w - 14 * d, top = 34 * d, bottom = h - 14 * d;
 
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(d);
-                p.setColor(0x18FFFFFF);
-                for (int k = 1; k < 4; k++) {
-                  float y = top + (bottom - top) * k / 4;
-                  c.drawLine(left, y, right, y, p);
-                }
+                float max = 10;
+                for (float v : data) if (v > max) max = v;
+                if (max < 40) max = 40;
 
-                Path line = new Path();
-                float x0 = left;
-                float y0 = bottom - (bottom - top) * data[0] / max;
-                line.moveTo(x0, y0);
-                float prevX = x0, prevY = y0;
-                for (int k = 1; k < data.length; k++) {
-                  float x = left + (right - left) * k / (data.length - 1);
-                  float y = bottom - (bottom - top) * data[k] / max;
+                line.reset();
+                float prevX = padSide;
+                float prevY = padTop + usableH - (usableH * data[0] / max);
+                line.moveTo(prevX, prevY);
+                float lastX = prevX, lastY = prevY;
+                for (int i = 1; i < data.length; i++) {
+                  float x = padSide + usableW * i / (data.length - 1);
+                  float y = padTop + usableH - (usableH * data[i] / max);
                   float cpx = (prevX + x) / 2;
                   line.cubicTo(cpx, prevY, cpx, y, x, y);
-                  prevX = x;
-                  prevY = y;
+                  prevX = x; prevY = y;
+                  lastX = x; lastY = y;
                 }
 
-                Path area = new Path(line);
-                area.lineTo(right, bottom);
-                area.lineTo(left, bottom);
+                area.reset();
+                area.set(line);
+                area.lineTo(lastX, h);
+                area.lineTo(padSide, h);
                 area.close();
-                p.setStyle(Paint.Style.FILL);
-                p.setShader(new LinearGradient(0, top, 0, bottom, 0x8834D399, 0x0034D399, Shader.TileMode.CLAMP));
-                c.drawPath(area, p);
 
-                p.setShader(null);
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(2 * d);
-                p.setColor(GREEN);
-                c.drawPath(line, p);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new LinearGradient(0, padTop, 0, h,
+                    withAlpha(accent, 90), withAlpha(accent, 0), Shader.TileMode.CLAMP));
+                canvas.drawPath(area, paint);
+                paint.setShader(null);
 
-                float lastX = right;
-                float lastY = bottom - (bottom - top) * data[data.length - 1] / max;
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(0x5534D399);
-                c.drawCircle(lastX, lastY, 8 * d, p);
-                p.setColor(GREEN);
-                c.drawCircle(lastX, lastY, 4 * d, p);
-                p.setColor(WHITE);
-                c.drawCircle(lastX, lastY, 2 * d, p);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2.5f * d);
+                paint.setColor(accent);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                paint.setShadowLayer(4 * d, 0, 0, withAlpha(accent, 120));
+                canvas.drawPath(line, paint);
+                paint.clearShadowLayer();
+
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFFFFFFFF);
+                canvas.drawCircle(lastX, lastY, 3.5f * d, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2 * d);
+                paint.setColor(accent);
+                canvas.drawCircle(lastX, lastY, 3.5f * d, paint);
+              }
+
+              private static int withAlpha(int color, int alpha) {
+                return (color & 0x00FFFFFF) | (alpha << 24);
               }
             }
           }
@@ -712,7 +993,7 @@ jobs:
                   .setContentTitle(title)
                   .setContentText(text)
                   .setProgress(100, pct, false)
-                  .setColor(0xFF34D399)
+                  .setColor(0xFF00FF66)
                   .setOngoing(true)
                   .setOnlyAlertOnce(true)
                   .addAction(new Notification.Action.Builder(null, "Stop alarm",
@@ -750,7 +1031,7 @@ jobs:
               }
               alarm(plugged, pct, temp);
               ticks++;
-              String title = plugged ? String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct) : "Watt Meter · " + pct + "%";
+              String title = plugged ? String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct) : "PulseCharge · " + pct + "%";
               String text = plugged ? String.format(Locale.US, "Battery temperature %.1f °C", temp)
                   : String.format(Locale.US, "Using %.0f mA · %.1f °C", amp * 1000, temp);
               getSystemService(NotificationManager.class).notify(1, note(title, text, pct));
@@ -767,7 +1048,7 @@ jobs:
               ch.setSound(null, null);
               ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
               getSystemService(NotificationManager.class).createNotificationChannel(ch);
-              Notification n = note("Watt Meter", "Waiting for charger", 0);
+              Notification n = note("PulseCharge", "Waiting for charger", 0);
               startForeground(1, n);
               lock = getSystemService(PowerManager.class)
                   .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wattmeter:history");
@@ -878,14 +1159,14 @@ jobs:
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
           cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-            <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#060810"/>
+            <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#030A06"/>
           </vector>
           EOF
           cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-            <path android:pathData="M54,24 A30,30 0,1 1,53.9,24" android:strokeColor="#283546" android:strokeWidth="6"/>
-            <path android:pathData="M54,24 A30,30 0,1 1,24,54" android:strokeColor="#34D399" android:strokeWidth="6" android:strokeLineCap="round"/>
-            <path android:pathData="M59,28 L39,58 H52 L48,80 L70,48 H56 Z" android:fillColor="#FBBF24"/>
+            <path android:pathData="M54,24 A30,30 0,1 1,53.9,24" android:strokeColor="#1A3326" android:strokeWidth="6"/>
+            <path android:pathData="M54,24 A30,30 0,1 1,24,54" android:strokeColor="#00FF66" android:strokeWidth="6" android:strokeLineCap="round"/>
+            <path android:pathData="M59,28 L39,58 H52 L48,80 L70,48 H56 Z" android:fillColor="#FFFFFF"/>
           </vector>
           EOF
           cat > app/src/main/res/drawable/ic_bolt.xml <<'EOF'
@@ -1087,15 +1368,15 @@ jobs:
           import java.util.regex.*;
 
           class Charts {
-            static final int CARD = 0xFF1A2332, TRACK = 0xFF283546, GREEN = 0xFF34D399,
-                BLUE = 0xFF38BDF8, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6, WHITE = 0xFFF8FAFC, GREY = 0xFF94A3B8;
+            static final int CARD = 0xFF07140D, TRACK = 0x1AFFFFFF, GREEN = 0xFF00FF66,
+                BLUE = 0xFF38BDF8, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6, WHITE = 0xFFFFFFFF, GREY = 0xFF8EA397;
 
             static void add(Context c, LinearLayout page, String block, int order) {
               float d = c.getResources().getDisplayMetrics().density;
               LinearLayout card = new LinearLayout(c);
               card.setOrientation(LinearLayout.VERTICAL);
               GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                  new int[]{CARD, 0xFF0F1520});
+                  new int[]{CARD, 0xFF030A06});
               bg.setCornerRadius(20 * d);
               bg.setStroke((int) d, TRACK);
               card.setBackground(bg);
@@ -1304,5 +1585,5 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" WattMeter.apk --clobber
           else
-            gh release create "$tag" WattMeter.apk --title "Watt Meter ${{ github.run_number }}" --notes "New build" --latest
+            gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "PulseCharge design build" --latest
           fi
