@@ -1,3 +1,5 @@
+cd ~/watt-meter
+cat > .github/workflows/build.yml <<'YAML'
 name: Build Watt Meter
 on: [push, workflow_dispatch]
 permissions:
@@ -100,8 +102,13 @@ jobs:
           import android.widget.*;
 
           public class MainActivity extends Activity {
-            static final int BG = 0xFF0B0F14, CARD = 0xFF151C25, LINE = 0xFF232D39,
-                GREEN = 0xFF34D399, WHITE = 0xFFF1F5F9, GREY = 0xFF8B98A9;
+            static final int BG = 0xFF060810;
+            static final int CARD_TOP = 0xFF1A2332, CARD_BOT = 0xFF0F1520;
+            static final int LINE = 0xFF283546;
+            static final int WHITE = 0xFFF8FAFC, GREY = 0xFF94A3B8;
+            static final int GREEN = 0xFF34D399, BLUE = 0xFF38BDF8;
+            static final int PURPLE = 0xFFA78BFA, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6;
+
             private final Handler handler = new Handler(Looper.getMainLooper());
             private Ring gauge;
             private Graph graph;
@@ -121,51 +128,74 @@ jobs:
               getWindow().setNavigationBarColor(BG);
 
               LinearLayout page = column();
-              page.addView(label("Watt Meter", 26, WHITE, true));
-              page.addView(label("Live charging monitor", 14, GREY, false));
+
+              LinearLayout header = row();
+              header.setGravity(Gravity.CENTER_VERTICAL);
+              View logo = new View(this);
+              GradientDrawable logoBg = new GradientDrawable(
+                  GradientDrawable.Orientation.TL_BR, new int[]{GREEN, BLUE});
+              logoBg.setShape(GradientDrawable.OVAL);
+              logo.setBackground(logoBg);
+              header.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
+              LinearLayout titleBox = new LinearLayout(this);
+              titleBox.setOrientation(LinearLayout.VERTICAL);
+              LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
+              tp.setMargins(dp(12), 0, 0, 0);
+              titleBox.addView(label("Watt Meter", 22, WHITE, true));
+              titleBox.addView(label("Live charging monitor", 12, GREY, false));
+              header.addView(titleBox, tp);
+              page.addView(header);
 
               gauge = new Ring(this);
-              int size = getResources().getDisplayMetrics().widthPixels * 2 / 3;
+              int size = getResources().getDisplayMetrics().widthPixels * 3 / 4;
               LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(size, size);
               g.gravity = Gravity.CENTER_HORIZONTAL;
-              g.setMargins(0, dp(20), 0, dp(12));
+              g.setMargins(0, dp(16), 0, dp(8));
               page.addView(gauge, g);
 
-              status = label("", 14, GREEN, true);
+              status = label("", 13, GREEN, true);
               status.setGravity(Gravity.CENTER);
-              page.addView(status);
+              status.setPadding(dp(18), dp(8), dp(18), dp(8));
+              LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
+              sp.gravity = Gravity.CENTER_HORIZONTAL;
+              sp.setMargins(0, dp(4), 0, dp(4));
+              page.addView(status, sp);
 
               graph = new Graph(this);
               LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-1, dp(150));
-              gp.setMargins(dp(5), dp(12), dp(5), dp(5));
+              gp.setMargins(dp(4), dp(12), dp(4), dp(4));
+              page.addView(graph, gp);
+
               LinearLayout r1 = row(), r2 = row();
-              level = tile(r1, "BATTERY");
-              temp = tile(r1, "TEMPERATURE");
-              volt = tile(r2, "VOLTAGE");
-              amp = tile(r2, "CURRENT");
+              level = tile(r1, "BATTERY", GREEN, 26);
+              temp = tile(r1, "TEMPERATURE", AMBER, 22);
+              volt = tile(r2, "VOLTAGE", BLUE, 22);
+              amp = tile(r2, "CURRENT", PURPLE, 22);
               page.addView(r1);
               page.addView(r2);
 
               LinearLayout r3 = row();
-              eta = tile(r3, "TIME TO FULL / TIME LEFT (ESTIMATE)");
+              eta = tile(r3, "TIME TO FULL / TIME LEFT", BLUE, 18);
               page.addView(r3);
               LinearLayout r6 = row(), r7 = row();
-              health = tile(r6, "BATTERY HEALTH (ESTIMATE) · tap to set capacity");
-              health.setTextSize(17);
+              health = tile(r6, "BATTERY HEALTH · tap to set", PINK, 15);
               ((View) health.getParent()).setOnClickListener(v -> askCapacity());
-              peak = tile(r7, "PEAK POWER RECORD");
+              peak = tile(r7, "PEAK POWER RECORD", GREEN, 22);
               page.addView(r6);
               page.addView(r7);
-              page.addView(graph, gp);
 
               limit = getSharedPreferences("cfg", MODE_PRIVATE).getInt("limit", 80);
-              TextView alarmTitle = label("Alarm at", 14, GREY, false);
-              alarmTitle.setPadding(dp(4), dp(14), 0, 0);
+              TextView alarmTitle = label("ALARM AT", 11, GREY, true);
+              alarmTitle.setPadding(dp(6), dp(14), 0, dp(4));
               page.addView(alarmTitle);
               LinearLayout r4 = row();
               for (int k = 0; k < 3; k++) {
                 final int value = 80 + k * 10;
-                chips[k] = button(value + "%", v -> { limit = value; getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("limit", value).apply(); paint(); });
+                chips[k] = button(value + "%", v -> {
+                  limit = value;
+                  getSharedPreferences("cfg", MODE_PRIVATE).edit().putInt("limit", value).apply();
+                  paint();
+                });
                 r4.addView(chips[k], cell());
               }
               page.addView(r4);
@@ -175,9 +205,8 @@ jobs:
               r5.addView(button("Stop alarm", v -> silence()), cell());
               r5.addView(button("History", v -> showHistory()), cell());
               page.addView(r5);
+              page.addView(button("Battery usage & discharge history", v -> showUsage()), gap());
 
-              page.addView(button("Battery usage and discharge history", v -> showUsage()), gap());
-              
               setContentView(scroll(page));
               if (Build.VERSION.SDK_INT >= 33)
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
@@ -196,15 +225,21 @@ jobs:
             private LinearLayout column() {
               LinearLayout l = new LinearLayout(this);
               l.setOrientation(LinearLayout.VERTICAL);
-              l.setPadding(dp(18), dp(18), dp(18), dp(24));
+              l.setPadding(dp(16), dp(16), dp(16), dp(24));
               return l;
             }
 
-            private LinearLayout row() { return new LinearLayout(this); }
+            private LinearLayout row() {
+              LinearLayout r = new LinearLayout(this);
+              r.setOrientation(LinearLayout.HORIZONTAL);
+              return r;
+            }
 
             private ScrollView scroll(View child) {
               ScrollView s = new ScrollView(this);
-              s.setBackgroundColor(BG);
+              GradientDrawable bg = new GradientDrawable(
+                  GradientDrawable.Orientation.TL_BR, new int[]{0xFF0A121C, BG});
+              s.setBackground(bg);
               s.setFitsSystemWindows(true);
               s.addView(child);
               return s;
@@ -212,15 +247,14 @@ jobs:
 
             private LinearLayout.LayoutParams cell() {
               LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-              p.setMargins(dp(5), dp(5), dp(5), dp(5));
+              p.setMargins(dp(4), dp(4), dp(4), dp(4));
               return p;
             }
 
-            private GradientDrawable round(int color) {
-              GradientDrawable d = new GradientDrawable();
-              d.setColor(color);
-              d.setCornerRadius(dp(16));
-              return d;
+            private LinearLayout.LayoutParams gap() {
+              LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(-1, -2);
+              g.setMargins(dp(4), dp(4), dp(4), dp(4));
+              return g;
             }
 
             private TextView label(String s, int size, int color, boolean bold) {
@@ -232,23 +266,49 @@ jobs:
               return t;
             }
 
-            private TextView tile(LinearLayout parent, String title) {
+            private TextView tile(LinearLayout parent, String title, int accent, int size) {
               LinearLayout box = new LinearLayout(this);
               box.setOrientation(LinearLayout.VERTICAL);
-              box.setBackground(round(CARD));
-              box.setPadding(dp(16), dp(12), dp(16), dp(12));
-              box.addView(label(title, 11, GREY, false));
-              TextView value = label("--", 21, WHITE, true);
-              box.addView(value);
+              GradientDrawable bg = new GradientDrawable(
+                  GradientDrawable.Orientation.TL_BR, new int[]{CARD_TOP, CARD_BOT});
+              bg.setCornerRadius(dp(18));
+              bg.setStroke(dp(1), LINE);
+              box.setBackground(bg);
+              box.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+              LinearLayout titleRow = new LinearLayout(this);
+              titleRow.setOrientation(LinearLayout.HORIZONTAL);
+              titleRow.setGravity(Gravity.CENTER_VERTICAL);
+              View dot = new View(this);
+              GradientDrawable dotBg = new GradientDrawable();
+              dotBg.setShape(GradientDrawable.OVAL);
+              dotBg.setColor(accent);
+              dot.setBackground(dotBg);
+              titleRow.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+              TextView titleView = label(title, 10, GREY, true);
+              LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
+              tp.setMargins(dp(6), 0, 0, 0);
+              titleRow.addView(titleView, tp);
+              box.addView(titleRow);
+
+              TextView value = label("--", size, WHITE, true);
+              LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-2, -2);
+              vp.setMargins(0, dp(6), 0, 0);
+              box.addView(value, vp);
+
               parent.addView(box, cell());
               return value;
             }
 
             private TextView button(String s, View.OnClickListener click) {
-              TextView t = label(s, 15, WHITE, true);
+              TextView t = label(s, 14, WHITE, true);
               t.setGravity(Gravity.CENTER);
               t.setPadding(0, dp(14), 0, dp(14));
-              t.setBackground(round(LINE));
+              GradientDrawable bg = new GradientDrawable(
+                  GradientDrawable.Orientation.TL_BR, new int[]{0xFF253040, CARD_TOP});
+              bg.setCornerRadius(dp(16));
+              bg.setStroke(dp(1), LINE);
+              t.setBackground(bg);
               t.setOnClickListener(click);
               return t;
             }
@@ -256,9 +316,29 @@ jobs:
             private void paint() {
               for (int k = 0; k < 3; k++) {
                 boolean sel = limit == 80 + k * 10;
-                chips[k].setBackground(round(sel ? GREEN : LINE));
-                chips[k].setTextColor(sel ? BG : WHITE);
+                if (sel) {
+                  GradientDrawable bg = new GradientDrawable(
+                      GradientDrawable.Orientation.TL_BR, new int[]{GREEN, 0xFF22C7A8});
+                  bg.setCornerRadius(dp(16));
+                  chips[k].setBackground(bg);
+                  chips[k].setTextColor(BG);
+                } else {
+                  GradientDrawable bg = new GradientDrawable(
+                      GradientDrawable.Orientation.TL_BR, new int[]{0xFF253040, CARD_TOP});
+                  bg.setCornerRadius(dp(16));
+                  bg.setStroke(dp(1), LINE);
+                  chips[k].setBackground(bg);
+                  chips[k].setTextColor(WHITE);
+                }
               }
+            }
+
+            private void updatePill(int color) {
+              status.setTextColor(color);
+              GradientDrawable bg = new GradientDrawable();
+              bg.setCornerRadius(dp(20));
+              bg.setColor((color & 0x00FFFFFF) | 0x28000000);
+              status.setBackground(bg);
             }
 
             private void showHistory() {
@@ -270,14 +350,13 @@ jobs:
               if (all.isEmpty())
                 page.addView(label("No sessions yet. Plug in your charger.", 15, GREY, false));
               else {
-              int order = 0;
-              for (String session : all.split("\n\n")) {
-              String[] rows = session.split("\n");
-              // skip empty records left by the old 1% drop bug
-              if (rows.length == 2 && rows[1].equals("Recording was interrupted")) continue;
-              Charts.add(this, page, session, order++);
-            }
-            }
+                int order = 0;
+                for (String session : all.split("\n\n")) {
+                  String[] rows = session.split("\n");
+                  if (rows.length == 2 && rows[1].equals("Recording was interrupted")) continue;
+                  Charts.add(this, page, session, order++);
+                }
+              }
               LinearLayout r = row();
               r.setPadding(0, dp(12), 0, 0);
               r.addView(button("Clear all", v -> {
@@ -307,9 +386,9 @@ jobs:
               gauge.pct = pct;
               gauge.charging = plugged;
               gauge.invalidate();
+
               String saved = getSharedPreferences("graph", MODE_PRIVATE).getString("w", "");
               String[] parts = saved.isEmpty() ? new String[0] : saved.split(",");
-              // ignore malformed segments so a corrupt pref can't crash the app every second
               float[] parsed = new float[parts.length];
               int n = 0;
               for (String s : parts) {
@@ -319,6 +398,7 @@ jobs:
               System.arraycopy(parsed, 0, data, 0, n);
               graph.data = data;
               graph.invalidate();
+
               level.setText(pct + "%");
               temp.setText(String.format("%.1f °C", t));
               volt.setText(String.format("%.2f V", v));
@@ -327,7 +407,6 @@ jobs:
               String time = "--";
               if (plugged && pct < 100) {
                 long ms = bm.computeChargeTimeRemaining();
-                // Some phones report nonsense here, so estimate instead
                 if (ms <= 0 || ms > 12 * 3600000L) {
                   long c = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
                   double now = c < 20000 ? c / 1000.0 : c / 1000000.0;
@@ -341,18 +420,17 @@ jobs:
               }
               eta.setText(time);
 
-              status.setText(!plugged ? "Plug in your charger"
-                  : t >= 42 ? "Battery is hot. Let it cool down"
-                  : pct >= 80 ? "Slower charging above 80% is normal"
-                  : w < 7 ? "Slow charging. Check charger and cable" : "Charging");
+              if (!plugged) { status.setText("Plug in your charger"); updatePill(GREY); }
+              else if (t >= 42) { status.setText("Battery is hot — let it cool"); updatePill(AMBER); }
+              else if (pct >= 80) { status.setText("Slower charging above 80%"); updatePill(BLUE); }
+              else if (w < 7) { status.setText("Slow charging — check charger"); updatePill(AMBER); }
+              else { status.setText("Charging"); updatePill(GREEN); }
 
               SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
               int design = cfg.getInt("design", 6550);
               long counter = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
-              double left = counter < 20000 ? counter : counter / 1000.0;   // mAh
+              double left = counter < 20000 ? counter : counter / 1000.0;
               double full = pct > 0 ? left * 100 / pct : 0;
-              // Low percentages give rough numbers, so only save readings from 50% up,
-              // and only when the value moved enough to be worth a write (saves ~100x I/O).
               float kept = cfg.getFloat("full", 0);
               if (pct >= 50 && full > design * 0.5 && full < design * 1.2
                   && Math.abs(full - kept) > design * 0.02) {
@@ -374,33 +452,27 @@ jobs:
               }
             }
 
-            private LinearLayout.LayoutParams gap() {
-              LinearLayout.LayoutParams g = new LinearLayout.LayoutParams(-1, -2);
-              g.setMargins(dp(5), dp(5), dp(5), dp(5));
-              return g;
-            }
-            
             private void showUsage() {
               Drain.update(this, registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
               Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
               LinearLayout page = column();
               page.addView(label("Battery usage", 24, WHITE, true));
               String apps = Drain.apps(this);
-            if (apps == null)
-              page.addView(button("Allow usage access to see apps", v -> {
-                d.dismiss();
-                startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
-              }), gap());
-            else if (apps.contains("\t")) Charts.add(this, page, apps, 0);
-            String all = Drain.report(this);
-            if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
-            int order = 1;
-            for (String part : all.split("\n\n")) Charts.add(this, page, part, order++);
-            page.addView(button("Close", v -> d.dismiss()), gap());
+              if (apps == null)
+                page.addView(button("Allow usage access to see apps", v -> {
+                  d.dismiss();
+                  startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                }), gap());
+              else if (apps.contains("\t")) Charts.add(this, page, apps, 0);
+              String all = Drain.report(this);
+              if (all.isEmpty()) all = "No data yet. Unplug the charger and use your phone.";
+              int order = 1;
+              for (String part : all.split("\n\n")) Charts.add(this, page, part, order++);
+              page.addView(button("Close", v -> d.dismiss()), gap());
               d.setContentView(scroll(page));
               d.show();
             }
-            
+
             private void silence() { HistoryService.stopAlarm(); }
 
             private void askCapacity() {
@@ -435,13 +507,28 @@ jobs:
               private final Paint p = new Paint(1);
               Ring(Context c) { super(c); }
               @Override protected void onDraw(Canvas c) {
-                float w = getWidth(), m = w / 2, line = w / 22, r = m - line * 1.7f;
+                float w = getWidth(), m = w / 2;
+                float line = w / 24;
+                float r = m - line * 2.0f;
                 double t = SystemClock.uptimeMillis() / 1000.0;
-                // the level glides to its new value instead of jumping
                 shown = shown < 0 ? pct : shown + (pct - shown) * 0.08f;
-                float in = r - line;
-                p.setShader(null);
+
+                if (charging) {
+                  p.setStyle(Paint.Style.STROKE);
+                  for (int k = 0; k < 3; k++) {
+                    double phase = (t * 0.6 + k * 0.5) % 2.0;
+                    float pr = r + line * (0.6f + (float) phase * 1.5f);
+                    p.setStrokeWidth(2);
+                    p.setColor(GREEN);
+                    p.setAlpha((int) (140 * (1 - phase / 2)));
+                    c.drawCircle(m, m, pr, p);
+                  }
+                }
+
                 p.setStyle(Paint.Style.FILL);
+                p.setShader(null);
+                p.setAlpha(255);
+                float in = r - line;
                 Path circle = new Path();
                 circle.addCircle(m, m, in, Path.Direction.CW);
                 float top = m + in - 2 * in * shown / 100f;
@@ -455,53 +542,51 @@ jobs:
                   }
                   wave.lineTo(w, w);
                   wave.close();
-                  // intersect keeps the round edge smooth
                   wave.op(circle, Path.Op.INTERSECT);
                   p.setColor(k == 0 ? 0x2238BDF8 : 0x2A34D399);
                   c.drawPath(wave, p);
                 }
+
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeWidth(line);
                 p.setColor(LINE);
                 c.drawCircle(m, m, r, p);
+
                 c.save();
                 c.rotate(-90, m, m);
                 p.setShader(new SweepGradient(m, m,
-                    new int[]{0xFF38BDF8, GREEN, 0xFFA78BFA, 0xFF38BDF8}, null));
+                    new int[]{BLUE, GREEN, PURPLE, PINK, BLUE}, null));
                 if (charging) {
-                  p.setStrokeWidth(line * 1.5f);
-                  p.setAlpha(30 + (int) (20 * Math.sin(t * 2.5)));
+                  p.setStrokeWidth(line * 1.8f);
+                  p.setAlpha(50 + (int) (30 * Math.sin(t * 2.5)));
                   c.drawArc(m - r, m - r, m + r, m + r, 0, shown * 3.6f, false, p);
                 }
                 p.setAlpha(255);
                 p.setStrokeWidth(line);
                 c.drawArc(m - r, m - r, m + r, m + r, 0, shown * 3.6f, false, p);
+
                 p.setShader(null);
                 p.setStyle(Paint.Style.FILL);
                 if (charging) {
-                  // a light that runs along the filled part
                   double a = Math.toRadians(shown * 3.6 * ((t / 1.8) % 1.0));
-                  p.setColor(0xCCFFFFFF);
-                  c.drawCircle(m + (float) Math.cos(a) * r, m + (float) Math.sin(a) * r, line / 4, p);
-                  for (int k = 0; k < 6; k++) {
-                    double b = t * 0.8 + k * Math.PI / 3;
-                    p.setColor(k % 2 == 0 ? GREEN : 0xFF38BDF8);
-                    c.drawCircle(m + (float) Math.cos(b) * (m - line / 2), m + (float) Math.sin(b) * (m - line / 2),
-                        line / 7, p);
-                  }
+                  p.setColor(0xFFFFFFFF);
+                  c.drawCircle(m + (float) Math.cos(a) * r, m + (float) Math.sin(a) * r, line / 3, p);
                 }
                 c.restore();
+
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setColor(WHITE);
                 p.setTypeface(Typeface.DEFAULT_BOLD);
-                p.setTextSize(w / 4.8f);
-                p.setShadowLayer(w / 40, 0, 0, BG);
-                c.drawText(big, m, m + w / 20, p);
+                p.setTextSize(w / 4.5f);
+                p.setShadowLayer(w / 30, 0, 0, 0x5534D399);
+                c.drawText(big, m, m + w / 22, p);
                 p.setTypeface(Typeface.DEFAULT);
-                p.setTextSize(w / 13);
-                c.drawText(charging ? "⚡ watts" : "watts", m, m + w / 6, p);
+                p.setTextSize(w / 14);
+                p.setColor(GREY);
+                c.drawText(charging ? "watts" : "waiting", m, m + w / 7, p);
                 p.clearShadowLayer();
+
                 if (charging || Math.abs(pct - shown) > 0.5f) postInvalidateOnAnimation();
               }
             }
@@ -512,37 +597,72 @@ jobs:
               Graph(Context c) { super(c); }
               @Override protected void onDraw(Canvas c) {
                 float w = getWidth(), h = getHeight(), d = getResources().getDisplayMetrics().density;
+                GradientDrawable cardBg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR, new int[]{CARD_TOP, CARD_BOT});
+                cardBg.setCornerRadius(18 * d);
+                cardBg.setStroke((int) d, LINE);
+                cardBg.setBounds(0, 0, (int) w, (int) h);
+                cardBg.draw(c);
+
                 p.setShader(null);
                 p.setStyle(Paint.Style.FILL);
-                p.setColor(CARD);
-                c.drawRoundRect(0, 0, w, h, 16 * d, 16 * d, p);
                 p.setColor(GREY);
                 p.setTextSize(11 * d);
                 float max = 10;
                 for (float v : data) max = Math.max(max, v);
-                c.drawText("POWER THIS SESSION · peak " + (data.length > 0 ? (int) max : 0) + " W", 14 * d, 22 * d, p);
+                c.drawText("POWER THIS SESSION · peak " + (data.length > 0 ? (int) max : 0) + " W",
+                    14 * d, 22 * d, p);
                 if (data.length < 2) {
                   c.drawText("Graph appears while charging", 14 * d, h / 2, p);
                   return;
                 }
                 float left = 14 * d, right = w - 14 * d, top = 34 * d, bottom = h - 14 * d;
+
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(d);
+                p.setColor(0x18FFFFFF);
+                for (int k = 1; k < 4; k++) {
+                  float y = top + (bottom - top) * k / 4;
+                  c.drawLine(left, y, right, y, p);
+                }
+
                 Path line = new Path();
-                for (int k = 0; k < data.length; k++) {
+                float x0 = left;
+                float y0 = bottom - (bottom - top) * data[0] / max;
+                line.moveTo(x0, y0);
+                float prevX = x0, prevY = y0;
+                for (int k = 1; k < data.length; k++) {
                   float x = left + (right - left) * k / (data.length - 1);
                   float y = bottom - (bottom - top) * data[k] / max;
-                  if (k == 0) line.moveTo(x, y); else line.lineTo(x, y);
+                  float cpx = (prevX + x) / 2;
+                  line.cubicTo(cpx, prevY, cpx, y, x, y);
+                  prevX = x;
+                  prevY = y;
                 }
+
                 Path area = new Path(line);
                 area.lineTo(right, bottom);
                 area.lineTo(left, bottom);
                 area.close();
+                p.setStyle(Paint.Style.FILL);
                 p.setShader(new LinearGradient(0, top, 0, bottom, 0x8834D399, 0x0034D399, Shader.TileMode.CLAMP));
                 c.drawPath(area, p);
+
                 p.setShader(null);
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(2 * d);
                 p.setColor(GREEN);
                 c.drawPath(line, p);
+
+                float lastX = right;
+                float lastY = bottom - (bottom - top) * data[data.length - 1] / max;
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0x5534D399);
+                c.drawCircle(lastX, lastY, 8 * d, p);
+                p.setColor(GREEN);
+                c.drawCircle(lastX, lastY, 4 * d, p);
+                p.setColor(WHITE);
+                c.drawCircle(lastX, lastY, 2 * d, p);
               }
             }
           }
@@ -689,8 +809,7 @@ jobs:
               double amp = Drain.amps(this, raw);
               long t = System.currentTimeMillis();
 
-              // a small dip while charging (phone in use) is not an interruption
-            if (on && pct < lastPct - 5) {
+              if (on && pct < lastPct - 5) {
                 now += "\nRecording was interrupted";
                 on = false;
                 save();
@@ -761,14 +880,14 @@ jobs:
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
           cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-            <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#0B0F14"/>
+            <path android:pathData="M0,0 H108 V108 H0 Z" android:fillColor="#060810"/>
           </vector>
           EOF
           cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-            <path android:pathData="M54,24 A30,30 0,1 1,53.9,24" android:strokeColor="#232D39" android:strokeWidth="6"/>
+            <path android:pathData="M54,24 A30,30 0,1 1,53.9,24" android:strokeColor="#283546" android:strokeWidth="6"/>
             <path android:pathData="M54,24 A30,30 0,1 1,24,54" android:strokeColor="#34D399" android:strokeWidth="6" android:strokeLineCap="round"/>
-            <path android:pathData="M59,28 L39,58 H52 L48,80 L70,48 H56 Z" android:fillColor="#FDE047"/>
+            <path android:pathData="M59,28 L39,58 H52 L48,80 L70,48 H56 Z" android:fillColor="#FBBF24"/>
           </vector>
           EOF
           cat > app/src/main/res/drawable/ic_bolt.xml <<'EOF'
@@ -793,10 +912,7 @@ jobs:
           import java.text.SimpleDateFormat;
           import java.util.*;
 
-          /** Records how the battery drains between two charges. */
           class Drain {
-            // Android documents microamps, but some phones report milliamps.
-            // Once a large value is seen, remember that this phone uses microamps.
             static double amps(Context c, long raw) {
               if (raw >= Integer.MAX_VALUE) return 0;
               SharedPreferences p = c.getSharedPreferences("unit", Context.MODE_PRIVATE);
@@ -821,8 +937,6 @@ jobs:
 
               if (!active) {
                 if (plugged) return;
-                // clear() wipes the old per-session keys; the previous "old" is
-                // re-put via the pre-clear read on the same line.
                 e.clear().putString("old", p.getString("old", "")).putBoolean("active", true)
                     .putInt("start", pct).putInt("last", pct).putInt("mark", pct)
                     .putLong("startT", now).putLong("lastT", now).putLong("markT", now)
@@ -877,7 +991,6 @@ jobs:
               return all;
             }
 
-            /** Foreground time per app since the last unplug; null if usage access is missing. */
             static String apps(Context c) {
               SharedPreferences p = c.getSharedPreferences("drain", Context.MODE_PRIVATE);
               long now = System.currentTimeMillis();
@@ -886,9 +999,6 @@ jobs:
               android.app.usage.UsageEvents events = c.getSystemService(
                   android.app.usage.UsageStatsManager.class).queryEvents(from, to);
               if (events == null) return null;
-              // Some OEMs report MODE_DEFAULT even after the user granted access, so
-              // trust the events themselves when they exist and only fall back to the
-              // AppOps mode for the "empty" case.
               int mode = ((AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE)).checkOpNoThrow(
                   AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), c.getPackageName());
               if (mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED) return null;
@@ -978,24 +1088,22 @@ jobs:
           import java.util.*;
           import java.util.regex.*;
 
-          /** Turns the plain text records into animated cards. */
           class Charts {
-            static final int CARD = 0xFF151C25, TRACK = 0xFF232D39, GREEN = 0xFF34D399,
-                BLUE = 0xFF38BDF8, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6, WHITE = 0xFFF1F5F9, GREY = 0xFF8B98A9;
+            static final int CARD = 0xFF1A2332, TRACK = 0xFF283546, GREEN = 0xFF34D399,
+                BLUE = 0xFF38BDF8, AMBER = 0xFFFBBF24, PINK = 0xFFF472B6, WHITE = 0xFFF8FAFC, GREY = 0xFF94A3B8;
 
             static void add(Context c, LinearLayout page, String block, int order) {
               float d = c.getResources().getDisplayMetrics().density;
               LinearLayout card = new LinearLayout(c);
               card.setOrientation(LinearLayout.VERTICAL);
               GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                  new int[]{0xFF1B2532, 0xFF121821});
+                  new int[]{CARD, 0xFF0F1520});
               bg.setCornerRadius(20 * d);
               bg.setStroke((int) d, TRACK);
               card.setBackground(bg);
               card.setPadding((int) (16 * d), (int) (14 * d), (int) (16 * d), (int) (14 * d));
 
               String[] lines = block.split("\n");
-              // sessions of 2% or less become one line
               java.util.regex.Matcher small = Pattern.compile("(?:used |total [+]?)(-?[0-9]+)% in (.+)").matcher(block);
               if (small.find() && Integer.parseInt(small.group(1)) >= 0 && Integer.parseInt(small.group(1)) <= 2) {
                 TextView t = new TextView(c);
@@ -1144,9 +1252,8 @@ jobs:
                 p.setColor(TRACK);
                 c.drawArc(pad, pad, size - pad, size - pad, 0, 360, false, p);
                 p.setColor(GREEN);
-                // only the used part of the ring is coloured
-              float from = -90 - 180 * (1 - grow), on1 = 3.6f * a * grow;
-              c.drawArc(pad, pad, size - pad, size - pad, from, on1, false, p);
+                float from = -90 - 180 * (1 - grow), on1 = 3.6f * a * grow;
+                c.drawArc(pad, pad, size - pad, size - pad, from, on1, false, p);
                 p.setColor(BLUE);
                 c.drawArc(pad, pad, size - pad, size - pad, from + on1, Math.min(360 - on1, 3.6f * b * grow), false, p);
                 p.setStyle(Paint.Style.FILL);
@@ -1201,3 +1308,6 @@ jobs:
           else
             gh release create "$tag" WattMeter.apk --title "Watt Meter ${{ github.run_number }}" --notes "New build" --latest
           fi
+YAML
+
+grep -q "CARD_TOP" .github/workflows/build.yml && echo "✅ Naya build.yml save ho gaya"
