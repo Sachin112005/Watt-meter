@@ -559,7 +559,7 @@ jobs:
                     android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM));
                 if (ring != null) ring.play();
               }
-              if (rang && !plugged) stopAlarm();
+              if ((rang || hotRang) && !full && !hot) stopAlarm();
               rang = full;
               hotRang = hot;
             }
@@ -590,7 +590,7 @@ jobs:
               Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
               if (i == null) return;
               boolean plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-              if (!plugged && !wasPlugged && ticks % 15 != 0) { alarm(false, 0, 0); ticks++; return; }
+              if (!plugged && !wasPlugged && ticks % 15 != 0) { alarm(false, 0, i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0); ticks++; return; }
               wasPlugged = plugged;
               int pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
                   / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -1154,4 +1154,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "v${{ github.run_number }}" WattMeter.apk --title "Watt Meter ${{ github.run_number }}" --notes "New build" --latest
+        run: |
+          tag="v${{ github.run_number }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" WattMeter.apk --clobber
+          else
+            gh release create "$tag" WattMeter.apk --title "Watt Meter ${{ github.run_number }}" --notes "New build" --latest
+          fi
