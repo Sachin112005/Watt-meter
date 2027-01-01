@@ -17,7 +17,7 @@ jobs:
         run: yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
       - name: Write app files
         run: |
-          mkdir -p app/src/main/java/com/ps/wattmeter app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/layout app/src/main/res/xml
+          mkdir -p app/src/main/java/com/ps/wattmeter app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/layout app/src/main/res/xml app/src/main/res/values
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -84,24 +84,24 @@ jobs:
           </application>
           </manifest>
           EOF
-          cat > app/src/main/res/xml/widget_info.xml <<'EOF'
+          cat > app/src/main/res/xml app/src/main/res/values/widget_info.xml <<'EOF'
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
               android:minWidth="110dp" android:minHeight="110dp" android:targetCellWidth="2" android:targetCellHeight="2"
               android:updatePeriodMillis="1800000" android:initialLayout="@layout/widget_layout" android:widgetCategory="home_screen"/>
           EOF
-          cat > app/src/main/res/xml/shortcuts.xml <<'EOF'
+          cat > app/src/main/res/xml app/src/main/res/values/shortcuts.xml <<'EOF'
           <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-            <shortcut android:shortcutId="history" android:enabled="true" android:shortcutShortLabel="History">
+            <shortcut android:shortcutId="history" android:enabled="true" android:shortcutShortLabel="@string/sc_history">
               <intent android:action="android.intent.action.MAIN" android:targetPackage="com.ps.wattmeter" android:targetClass="com.ps.wattmeter.MainActivity">
                 <extra android:name="shortcut" android:value="history"/>
               </intent>
             </shortcut>
-            <shortcut android:shortcutId="usage" android:enabled="true" android:shortcutShortLabel="Usage">
+            <shortcut android:shortcutId="usage" android:enabled="true" android:shortcutShortLabel="@string/sc_usage">
               <intent android:action="android.intent.action.MAIN" android:targetPackage="com.ps.wattmeter" android:targetClass="com.ps.wattmeter.MainActivity">
                 <extra android:name="shortcut" android:value="usage"/>
               </intent>
             </shortcut>
-            <shortcut android:shortcutId="settings" android:enabled="true" android:shortcutShortLabel="Settings">
+            <shortcut android:shortcutId="settings" android:enabled="true" android:shortcutShortLabel="@string/sc_settings">
               <intent android:action="android.intent.action.MAIN" android:targetPackage="com.ps.wattmeter" android:targetClass="com.ps.wattmeter.MainActivity">
                 <extra android:name="shortcut" android:value="settings"/>
               </intent>
