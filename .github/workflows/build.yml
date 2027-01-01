@@ -84,12 +84,19 @@ jobs:
           </application>
           </manifest>
           EOF
-          cat > app/src/main/res/xml app/src/main/res/values/widget_info.xml <<'EOF'
+          cat > app/src/main/res/xml/widget_info.xml <<'EOF'
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
               android:minWidth="110dp" android:minHeight="110dp" android:targetCellWidth="2" android:targetCellHeight="2"
               android:updatePeriodMillis="1800000" android:initialLayout="@layout/widget_layout" android:widgetCategory="home_screen"/>
           EOF
-          cat > app/src/main/res/xml app/src/main/res/values/shortcuts.xml <<'EOF'
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+            <string name="sc_history">History</string>
+            <string name="sc_usage">Usage</string>
+            <string name="sc_settings">Settings</string>
+          </resources>
+          EOF
+          cat > app/src/main/res/xml/shortcuts.xml <<'EOF'
           <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
             <shortcut android:shortcutId="history" android:enabled="true" android:shortcutShortLabel="@string/sc_history">
               <intent android:action="android.intent.action.MAIN" android:targetPackage="com.ps.wattmeter" android:targetClass="com.ps.wattmeter.MainActivity">
