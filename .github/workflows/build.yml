@@ -45,7 +45,7 @@ jobs:
               minSdk 28
               targetSdk 35
               versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-              versionName '3.0'
+              versionName '3.1'
             }
           }
           EOF
@@ -700,7 +700,10 @@ jobs:
               if (kept > 0) healthMain.setText(Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept + " of " + design + " mAh");
               else healthMain.setText("Charge above 50% to measure");
               String cycStr = androidCycles >= 0 ? ("Android: " + androidCycles) : ("App: " + String.format("%.1f", appCycles));
-              healthSub.setText("Cycles · " + cycStr + "  ·  " + (good ? "Good" : "Check"));
+              int ageMo = androidCycles >= 0 ? (androidCycles / 25) : Math.round(appCycles / 25f);
+              String ageStr = ageMo >= 12 ? (ageMo / 12) + "y " + (ageMo % 12) + "m" : ageMo + "m";
+              String lifeHint = androidCycles >= 800 || (kept > 0 && kept < design * 0.7) ? " · replace soon" : "";
+              healthSub.setText("Cycles " + cycStr + " · Age ~" + ageStr + " · " + (good ? "Good" : "Check") + lifeHint);
               float best = cfg.getFloat("peak", 0);
               if (plugged && w > best && w < 150) cfg.edit().putFloat("peak", best = (float) w).apply();
               peakVal.setText(String.format("%.1f W", best));
@@ -880,13 +883,17 @@ jobs:
           public class HistoryService extends Service {
             private boolean on; private int lastPct, startPct, count; private long startTime, lastTime, lastLogTime; private double sum;
             private String old = "", now = ""; private PowerManager.WakeLock lock;
-            private final Handler handler = new Handler(Looper.getMainLooper()); private int ticks; private boolean wasPlugged;
+            private final Handler handler = new Handler(Looper.getMainLooper()); private int ticks, lowWCount; private boolean wasPlugged;
             private static android.media.Ringtone ring; private boolean rang, hotRang;
             static void stopAlarm() { if (ring != null) ring.stop(); }
             private void alarm(boolean plugged, int pct, double temp) {
               SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
               boolean sound = cfg.getBoolean("alarm_sound", true);
-              boolean full = plugged && pct >= cfg.getInt("alarm_pct", cfg.getInt("limit", 80));
+              int userLimit = cfg.getInt("alarm_pct", cfg.getInt("limit", 80));
+              int hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+              boolean night = cfg.getBoolean("night_limit", true) && (hr >= 22 || hr < 7);
+              int effLimit = night ? Math.min(userLimit, 80) : userLimit;
+              boolean full = plugged && pct >= effLimit;
               boolean hot = temp >= cfg.getInt("alarm_temp", 45);
               if ((full && !rang) || (hot && !hotRang)) {
                 if (sound) {
@@ -923,6 +930,16 @@ jobs:
                 all += (all.isEmpty() ? "" : ",") + String.format(Locale.US, "%.1f", w);
                 if (all.split(",").length > 1000) all = all.substring(all.indexOf(',') + 1);
                 g.edit().putString("w", all).apply();
+              }
+              if (plugged && w < 5 && w > 0.1) lowWCount++; else lowWCount = 0;
+              if (lowWCount == 60) {
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                nm.createNotificationChannel(new NotificationChannel("badcable", "Slow charging", NotificationManager.IMPORTANCE_DEFAULT));
+                nm.notify(50, new Notification.Builder(this, "badcable")
+                  .setSmallIcon(R.drawable.ic_bolt).setContentTitle("Slow charging detected")
+                  .setContentText("Charger/cable may be loose or damaged")
+                  .setColor(0xFFFBBF24).setAutoCancel(true)
+                  .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE)).build());
               }
               alarm(plugged, pct, temp); ticks++;
               if (plugged && pct < 100) {
@@ -1302,5 +1319,9 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" WattMeter.apk --clobber
           else
-            gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.0 with 6550 mAh default + 22 features" --latest
+            for i in 1 2 3 4 5; do
+              if gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.1" --latest; then exit 0; fi
+              echo "Retry $i..."; sleep 5
+            done
+            exit 1
           fi
