@@ -33,9 +33,9 @@ jobs:
               release {
                 storeFile file('../release.p12')
                 storeType 'pkcs12'
-                storePassword System.getenv('KEYSTORE_PASS') ?: 'wattmeter'
+                storePassword System.getenv('KEYSTORE_PASS')
                 keyAlias 'wm'
-                keyPassword System.getenv('KEYSTORE_PASS') ?: 'wattmeter'
+                keyPassword System.getenv('KEYSTORE_PASS')
               }
             }
             buildTypes { release { signingConfig signingConfigs.release } }
@@ -45,8 +45,11 @@ jobs:
               minSdk 28
               targetSdk 35
               versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-              versionName '3.3'
+              versionName '3.4'
             }
+          }
+          dependencies {
+            testImplementation 'junit:junit:4.13.2'
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -765,10 +768,11 @@ jobs:
               wattageVal.setTextColor(accentFor(theme));
               float sessWh = cfg.getFloat("sess_wh", 0), sessMah = cfg.getFloat("sess_mah", 0);
               int design = cfg.getInt("design", 6550);
-              energyWh.setText(String.format("%.1f Wh", sessWh));
-              energyMah.setText(String.format("%.0f mAh added", sessMah));
-              double cRateVal = design > 0 ? (a / (design / 1000.0)) : 0;
-              cRate.setText(String.format("%.2f C", cRateVal));
+              int sessValid = cfg.getInt("sess_valid", 0);
+              energyWh.setText(sessValid > 0 ? String.format("%.1f Wh", sessWh) : "— Wh");
+              energyMah.setText(sessValid > 0 ? String.format("%.0f mAh added", sessMah) : "— mAh");
+              double cRateVal = (sensorOk && design > 0) ? (a / (design / 1000.0)) : Double.NaN;
+              cRate.setText(Double.isNaN(cRateVal) ? "— C" : String.format("%.2f C", cRateVal));
               String saved = getSharedPreferences("graph", MODE_PRIVATE).getString("w", "");
               String[] parts = saved.isEmpty() ? new String[0] : saved.split(",");
               float[] parsed = new float[parts.length]; int n = 0;
@@ -788,15 +792,21 @@ jobs:
               int androidCycles = i.getIntExtra("android.os.extra.CYCLE_COUNT", -1);
               float appCycles = cfg.getFloat("cycle_accum", 0);
               int hInt = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0);
-              boolean good = hInt == BatteryManager.BATTERY_HEALTH_GOOD;
-              String hStr = good ? "Good" : (hInt == BatteryManager.BATTERY_HEALTH_UNKNOWN ? "Unknown" : "Check");
+              String hStr;
+              switch (hInt) {
+                case BatteryManager.BATTERY_HEALTH_GOOD: hStr = "Good"; break;
+                case BatteryManager.BATTERY_HEALTH_OVERHEAT: hStr = "Overheat"; break;
+                case BatteryManager.BATTERY_HEALTH_DEAD: hStr = "Dead"; break;
+                case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: hStr = "Over voltage"; break;
+                case BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE: hStr = "Failure"; break;
+                case BatteryManager.BATTERY_HEALTH_COLD: hStr = "Cold"; break;
+                case BatteryManager.BATTERY_HEALTH_UNKNOWN: hStr = "Not reported"; break;
+                default: hStr = "Not reported";
+              }
               if (kept > 0) healthMain.setText("~" + Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept + " of " + design + " mAh");
               else healthMain.setText("Charge above 50% to measure");
               String cycStr = androidCycles >= 0 ? ("Android: " + androidCycles) : ("App: " + String.format("%.1f", appCycles));
-              int ageMo = androidCycles >= 0 ? (androidCycles / 25) : Math.round(appCycles / 25f);
-              String ageStr = ageMo >= 12 ? (ageMo / 12) + "y " + (ageMo % 12) + "m" : ageMo + "m";
-              String lifeHint = androidCycles >= 800 || (kept > 0 && kept < design * 0.7) ? " · replace soon" : "";
-              healthSub.setText("Cycles " + cycStr + " · Age ~" + ageStr + " · " + hStr + lifeHint);
+              healthSub.setText("Cycles · " + cycStr + " · " + hStr);
               float best = cfg.getFloat("peak", 0);
               if (plugged && w > best && w < 150) cfg.edit().putFloat("peak", best = (float) w).apply();
               peakVal.setText(String.format("%.1f W", best));
@@ -1104,7 +1114,7 @@ jobs:
               if (plugged && !on && pct < 100) {
                 on = true; startPct = lastPct = pct; startTime = lastTime = lastLogTime = t; sum = 0; count = 0; peakW = 0;
                 getSharedPreferences("graph", MODE_PRIVATE).edit().clear().apply();
-                getSharedPreferences("cfg", MODE_PRIVATE).edit().putFloat("sess_wh", 0).putFloat("sess_mah", 0).putBoolean("ms80", false).putBoolean("ms90", false).apply();
+                getSharedPreferences("cfg", MODE_PRIVATE).edit().putFloat("sess_wh", 0).putFloat("sess_mah", 0).putInt("sess_valid", 0).putBoolean("ms80", false).putBoolean("ms90", false).apply();
                 old = getSharedPreferences("log", MODE_PRIVATE).getString("h", "");
                 now = new SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(new Date()) + " · started at " + pct + "%";
                 save();
@@ -1117,14 +1127,21 @@ jobs:
                   if (dtH > 0 && dtH < 0.1) {
                     SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
                     cfg.edit().putFloat("sess_wh", cfg.getFloat("sess_wh", 0) + (float) (volt * amp * dtH))
-                        .putFloat("sess_mah", cfg.getFloat("sess_mah", 0) + (float) (amp * 1000 * dtH)).apply();
+                        .putFloat("sess_mah", cfg.getFloat("sess_mah", 0) + (float) (amp * 1000 * dtH))
+                        .putInt("sess_valid", cfg.getInt("sess_valid", 0) + 1).apply();
                   }
                 }
                 lastLogTime = t;
               }
               if (pct / 5 > lastPct / 5) {
                 if (pct - lastPct >= 10) now += "\n(app was stopped for a while)";
-                now += "\n" + lastPct + "% → " + pct + "% : " + time(t - lastTime) + String.format(Locale.US, ", %.1f W, %.0f°C", sum / Math.max(1, count), temp);
+                if (count > 0) {
+                  now += "\n" + lastPct + "% → " + pct + "% : " + time(t - lastTime)
+                      + String.format(Locale.US, ", avg %.1f W, %.0f°C", sum / count, temp);
+                } else {
+                  now += "\n" + lastPct + "% → " + pct + "% : " + time(t - lastTime)
+                      + String.format(Locale.US, ", current unavailable, %.0f°C", temp);
+                }
                 lastPct = pct; lastTime = t; sum = 0; count = 0; save();
               }
               if (!plugged) {
@@ -1159,6 +1176,49 @@ jobs:
               stopAlarm(); handler.removeCallbacks(live); unregisterReceiver(receiver); unregisterReceiver(screen); super.onDestroy(); }
           }
           EOF
+          mkdir -p app/src/test/java/com/ps/wattmeter
+          cat > app/src/test/java/com/ps/wattmeter/CalcTest.java <<'EOF'
+          package com.ps.wattmeter;
+          import static org.junit.Assert.*;
+          import org.junit.Test;
+          public class CalcTest {
+            @Test public void amps_1M_is_1A() { assertEquals(1.0, Calc.ampsFromMicroamps(1_000_000L), 0.001); }
+            @Test public void amps_500k_is_halfA() { assertEquals(0.5, Calc.ampsFromMicroamps(500_000L), 0.001); }
+            @Test public void amps_MIN_is_NaN() { assertTrue(Double.isNaN(Calc.ampsFromMicroamps(Integer.MIN_VALUE))); }
+            @Test public void amps_MAX_is_NaN() { assertTrue(Double.isNaN(Calc.ampsFromMicroamps(Integer.MAX_VALUE))); }
+            @Test public void amps_zero_is_zero() { assertEquals(0.0, Calc.ampsFromMicroamps(0), 0.0001); }
+            @Test public void watts_4V_1A_is_4W() { assertEquals(4.0, Calc.watts(4.0, 1.0), 0.001); }
+            @Test public void watts_NaN_is_NaN() { assertTrue(Double.isNaN(Calc.watts(4.0, Double.NaN))); }
+            @Test public void cRate_1A_5000_is_0p2() { assertEquals(0.2, Calc.cRate(1.0, 5000), 0.001); }
+            @Test public void cRate_NaN_is_NaN() { assertTrue(Double.isNaN(Calc.cRate(Double.NaN, 5000))); }
+            @Test public void cRate_zero_design_is_NaN() { assertTrue(Double.isNaN(Calc.cRate(1.0, 0))); }
+            @Test public void valid_basics() { assertTrue(Calc.valid(1.0)); assertFalse(Calc.valid(Double.NaN)); assertFalse(Calc.valid(Double.POSITIVE_INFINITY)); }
+          }
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/Calc.java <<'EOF'
+          package com.ps.wattmeter;
+
+          /** Pure, unit-testable calculations. No Android dependencies. */
+          class Calc {
+            static double ampsFromMicroamps(long raw) {
+              if (raw == Integer.MIN_VALUE || raw >= Integer.MAX_VALUE) return Double.NaN;
+              if (raw == 0) return 0.0;
+              return Math.abs(raw) / 1_000_000.0;
+            }
+
+            static double watts(double volt, double amp) {
+              if (Double.isNaN(volt) || Double.isNaN(amp)) return Double.NaN;
+              return volt * amp;
+            }
+
+            static double cRate(double amp, int designMah) {
+              if (Double.isNaN(amp) || designMah <= 0) return Double.NaN;
+              return amp / (designMah / 1000.0);
+            }
+
+            static boolean valid(double v) { return !Double.isNaN(v) && !Double.isInfinite(v); }
+          }
+          EOF
           cat > app/src/main/java/com/ps/wattmeter/Drain.java <<'EOF'
           package com.ps.wattmeter;
           import android.app.*;
@@ -1168,11 +1228,8 @@ jobs:
           import java.util.*;
           class Drain {
             static double amps(Context c, long raw) {
-              if (raw == Integer.MIN_VALUE || raw >= Integer.MAX_VALUE) return Double.NaN;
-              SharedPreferences p = c.getSharedPreferences("unit", Context.MODE_PRIVATE);
-              boolean micro = p.getBoolean("micro", false);
-              if (!micro && raw > 50000) { micro = true; p.edit().putBoolean("micro", true).apply(); }
-              return micro ? raw / 1000000.0 : raw / 1000.0;
+              // Spec: BATTERY_PROPERTY_CURRENT_NOW is in microamps; Integer.MIN_VALUE = unavailable.
+              return Calc.ampsFromMicroamps(raw);
             }
             static void update(Context c, Intent i) {
               if (i == null) return;
@@ -1195,6 +1252,7 @@ jobs:
                 e.clear().putString("old", p.getString("old", "")).putBoolean("active", true)
                     .putInt("start", pct).putInt("last", pct).putInt("mark", pct)
                     .putLong("startT", now).putLong("lastT", now).putLong("markT", now).putBoolean("screen", screen)
+                    .putInt("cycle_last_pct", pct)
                     .putString("cur", new SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(new Date()) + " · unplugged at " + pct + "%").apply();
                 return;
               }
@@ -1254,7 +1312,7 @@ jobs:
               if (open != null) { total.merge(open, to - since, Long::sum); sum += to - since; }
               List<Map.Entry<String, Long>> list = new ArrayList<>(total.entrySet());
               list.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
-              StringBuilder out = new StringBuilder("APPS SINCE LAST UNPLUG (share of screen-on time)");
+              StringBuilder out = new StringBuilder("APPS SINCE LAST UNPLUG (foreground duration)");
               int drop = p.getInt("onDrop", 0);
               for (Map.Entry<String, Long> a : list.subList(0, Math.min(10, list.size()))) {
                 if (a.getValue() < 60000) break;
@@ -1421,7 +1479,17 @@ jobs:
       - name: Build APK
         env:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-        run: gradle assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk WattMeter.apk
+        run: |
+          if [ -z "$KEYSTORE_PASS" ]; then
+            echo "❌ Add KEYSTORE_PASS to repo secrets (Settings → Secrets and variables → Actions)"
+            exit 1
+          fi
+          gradle test --no-daemon
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk WattMeter.apk
+      - name: Lint (soft)
+        continue-on-error: true
+        run: gradle lint --no-daemon || true
       - uses: actions/upload-artifact@v4
         with:
           name: WattMeter-APK
