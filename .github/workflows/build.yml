@@ -45,7 +45,7 @@ jobs:
               minSdk 28
               targetSdk 35
               versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-              versionName '3.1'
+              versionName '3.2'
             }
           }
           EOF
@@ -58,6 +58,7 @@ jobs:
           <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
           <uses-permission android:name="android.permission.WAKE_LOCK"/>
           <uses-permission android:name="android.permission.VIBRATE"/>
+          <uses-permission android:name="android.permission.INTERNET"/>
           <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
           <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
           <application android:label="PulseCharge" android:icon="@mipmap/ic_launcher"
@@ -77,6 +78,10 @@ jobs:
             <receiver android:name=".Widget" android:exported="true">
               <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
               <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+            </receiver>
+            <receiver android:name=".WidgetSmall" android:exported="true">
+              <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+              <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_small_info"/>
             </receiver>
             <receiver android:name=".Boot" android:exported="true">
               <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
@@ -138,7 +143,46 @@ jobs:
           cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/ic_bg"/><foreground android:drawable="@drawable/ic_fg"/></adaptive-icon>
           EOF
-          cat > app/src/main/java/com/ps/wattmeter/ThemeState.java <<'EOF'
+                    cat > app/src/main/res/xml/widget_small_info.xml <<'EOF'
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android" android:minWidth="250dp" android:minHeight="40dp" android:targetCellWidth="4" android:targetCellHeight="1" android:updatePeriodMillis="1800000" android:initialLayout="@layout/widget_small_layout" android:widgetCategory="home_screen"/>
+          EOF
+          cat > app/src/main/res/layout/widget_small_layout.xml <<'EOF'
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:gravity="center_vertical" android:padding="10dp" android:background="@drawable/widget_bg">
+            <TextView android:id="@+id/ws_brand" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="⚡" android:textColor="#00FF66" android:textSize="16sp"/>
+            <TextView android:id="@+id/ws_pct" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:text="--%" android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold"/>
+            <TextView android:id="@+id/ws_watt" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="end" android:text="-- W" android:textColor="#00FF66" android:textSize="14sp" android:textStyle="bold"/>
+          </LinearLayout>
+          EOF
+          cat > app/src/main/java/com/ps/wattmeter/WidgetSmall.java <<'EOF'
+          package com.ps.wattmeter;
+          import android.app.PendingIntent; import android.appwidget.*; import android.content.*; import android.os.*; import android.widget.RemoteViews;
+          public class WidgetSmall extends AppWidgetProvider {
+            @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) { updateAll(c); }
+            public static void updateAll(Context c) {
+              try {
+                AppWidgetManager m = AppWidgetManager.getInstance(c);
+                int[] ids = m.getAppWidgetIds(new ComponentName(c, WidgetSmall.class));
+                if (ids.length == 0) return;
+                Intent bi = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (bi == null) return;
+                int pct = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+                boolean plugged = bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+                SharedPreferences p = c.getSharedPreferences("cfg", Context.MODE_PRIVATE);
+                float w = p.getFloat("last_w", 0);
+                int accent = ThemeState.THEME_COLORS[Math.max(0, Math.min(4, p.getInt("theme", 0)))];
+                for (int id : ids) {
+                  RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget_small_layout);
+                  v.setTextViewText(R.id.ws_pct, pct + "%");
+                  v.setTextViewText(R.id.ws_watt, plugged ? String.format("%.1f W", w) : "— W");
+                  v.setTextColor(R.id.ws_brand, accent); v.setTextColor(R.id.ws_watt, accent);
+                  v.setOnClickPendingIntent(R.id.ws_pct, PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
+                  m.updateAppWidget(id, v);
+                }
+              } catch (Exception ignored) { }
+            }
+          }
+          EOF
+cat > app/src/main/java/com/ps/wattmeter/ThemeState.java <<'EOF'
           package com.ps.wattmeter;
           import android.content.Context;
           class ThemeState {
@@ -237,7 +281,8 @@ jobs:
           import android.view.*;
           import android.widget.*;
           public class MainActivity extends Activity {
-            static final int BG_DEEP = 0xFF030A06, TEXT_WHITE = 0xFFFFFFFF, TEXT_MUTED = 0xFF8EA397;
+            static int BG_DEEP = 0xFF030A06;
+            static final int TEXT_WHITE = 0xFFFFFFFF, TEXT_MUTED = 0xFF8EA397;
             static final int CARD_BG = 0x0FFFFFFF, CARD_BORDER = 0x1FFFFFFF;
             static final int THEME_GREEN = 0, THEME_RED = 1, THEME_AMBER = 2, THEME_GREY = 3;
             private final Handler handler = new Handler(Looper.getMainLooper());
@@ -255,6 +300,8 @@ jobs:
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
               ThemeState.load(this);
+              SharedPreferences _c0 = getSharedPreferences("cfg", MODE_PRIVATE);
+              BG_DEEP = _c0.getBoolean("amoled", false) ? 0xFF000000 : 0xFF030A06;
               getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
               getWindow().setStatusBarColor(BG_DEEP);
               getWindow().setNavigationBarColor(BG_DEEP);
@@ -462,6 +509,19 @@ jobs:
                 }
               }
               LinearLayout r = row(); r.setPadding(0, dp(12), 0, 0);
+              r.addView(button("CSV", v -> {
+                try {
+                  java.io.File f = new java.io.File(getExternalFilesDir(null), "pulsecharge_history.csv");
+                  java.io.FileWriter fw = new java.io.FileWriter(f);
+                  fw.write("session,detail\n");
+                  for (String sess : all.split("\n\n")) {
+                    String head = sess.split("\n")[0].replace("\"","");
+                    for (String ln : sess.split("\n")) fw.write("\"" + head + "\",\"" + ln.replace("\"","") + "\"\n");
+                  }
+                  fw.close();
+                  Toast.makeText(this, "Saved: " + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                } catch (Exception ex) { Toast.makeText(this, "CSV failed: " + ex.getMessage(), Toast.LENGTH_SHORT).show(); }
+              }), cell());
               r.addView(button("Share", v -> {
                 Intent si = new Intent(Intent.ACTION_SEND); si.setType("text/plain");
                 si.putExtra(Intent.EXTRA_SUBJECT, "PulseCharge charging history");
@@ -595,12 +655,40 @@ jobs:
               hapticChip.setTextColor(haptic[0] ? ThemeState.accent : TEXT_MUTED);
               toggleRow.addView(hapticChip, cell());
               page.addView(toggleRow);
+              final boolean[] amoled = {cfg.getBoolean("amoled", false)};
+              TextView amoledChip = button("AMOLED: " + (amoled[0] ? "ON" : "OFF"), v -> {
+                amoled[0] = !amoled[0]; cfg.edit().putBoolean("amoled", amoled[0]).apply();
+                d.dismiss(); recreate();
+              });
+              amoledChip.setTextColor(amoled[0] ? ThemeState.accent : TEXT_MUTED);
+              page.addView(amoledChip, gap());
               page.addView(titleLabel("RESET"));
               LinearLayout resetRow = row(); resetRow.setPadding(0, dp(6), 0, 0);
               resetRow.addView(button("Peak", v -> { cfg.edit().putFloat("peak", 0).apply(); Toast.makeText(this, "Peak reset", Toast.LENGTH_SHORT).show(); }), cell());
               resetRow.addView(button("Health", v -> { cfg.edit().remove("full").apply(); Toast.makeText(this, "Health reset — charge above 50% to remeasure", Toast.LENGTH_LONG).show(); }), cell());
               resetRow.addView(button("Cycles", v -> { cfg.edit().putFloat("cycle_accum", 0).apply(); Toast.makeText(this, "Cycle estimate reset", Toast.LENGTH_SHORT).show(); }), cell());
               page.addView(resetRow, gap());
+              page.addView(button("Check for updates", v -> {
+                Toast.makeText(this, "Checking GitHub...", Toast.LENGTH_SHORT).show();
+                new Thread(() -> {
+                  String msg = "Up to date (v3.2)";
+                  try {
+                    java.net.HttpURLConnection cn = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/repos/Sachin112005/Watt-meter/releases/latest").openConnection();
+                    cn.setRequestProperty("User-Agent", "PulseCharge"); cn.setConnectTimeout(5000); cn.setReadTimeout(5000);
+                    if (cn.getResponseCode() == 200) {
+                      java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(cn.getInputStream()));
+                      StringBuilder sb = new StringBuilder(); String ln;
+                      while ((ln = br.readLine()) != null) sb.append(ln);
+                      br.close();
+                      org.json.JSONObject jo = new org.json.JSONObject(sb.toString());
+                      String nm = jo.optString("name", ""), tg = jo.optString("tag_name", "");
+                      if (!nm.contains("3.2") && !tg.contains("3.2")) msg = "Update available: " + (nm.isEmpty() ? tg : nm);
+                    } else msg = "GitHub HTTP " + cn.getResponseCode();
+                  } catch (Exception ex) { msg = "Check failed (no internet?)"; }
+                  final String fm = msg;
+                  runOnUiThread(() -> Toast.makeText(this, fm, Toast.LENGTH_LONG).show());
+                }).start();
+              }), gap());
               page.addView(button("Close", v -> d.dismiss()), gap());
               ScrollView sc = new ScrollView(this); sc.setBackgroundColor(BG_DEEP); sc.addView(page);
               d.setContentView(sc); d.show();
@@ -713,7 +801,7 @@ jobs:
                 else if (best < avgPeak * 0.9) peakCompare.setText(String.format("Below avg (%.1f W)", avgPeak));
                 else peakCompare.setText(String.format("~avg %.1f W", avgPeak));
               } else peakCompare.setText("");
-              Widget.updateAll(this);
+              Widget.updateAll(this); WidgetSmall.updateAll(this);
             }
             private float[] smooth(float[] data) {
               if (data.length < 5) return data;
@@ -885,6 +973,21 @@ jobs:
             private String old = "", now = ""; private PowerManager.WakeLock lock;
             private final Handler handler = new Handler(Looper.getMainLooper()); private int ticks, lowWCount; private boolean wasPlugged;
             private static android.media.Ringtone ring; private boolean rang, hotRang;
+            private double peakW; private android.hardware.SensorManager sensorMgr; private long lastShake;
+            private final android.hardware.SensorEventListener shakeListener = new android.hardware.SensorEventListener() {
+              float lx, ly, lz; long lt;
+              public void onSensorChanged(android.hardware.SensorEvent ev) {
+                if (!rang && !hotRang) return;
+                long now = System.currentTimeMillis();
+                if (now - lt < 120) return;
+                long diff = now - lt; lt = now;
+                float x = ev.values[0], y = ev.values[1], z = ev.values[2];
+                float spd = Math.abs(x + y + z - lx - ly - lz) / diff * 10000;
+                if (spd > 900 && now - lastShake > 1500) { lastShake = now; stopAlarm(); }
+                lx = x; ly = y; lz = z;
+              }
+              public void onAccuracyChanged(android.hardware.Sensor sc, int a) { }
+            };
             static void stopAlarm() { if (ring != null) ring.stop(); }
             private void alarm(boolean plugged, int pct, double temp) {
               SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
@@ -975,6 +1078,9 @@ jobs:
                 startTime = p.getLong("startTime", 0); lastTime = p.getLong("lastTime", 0);
                 old = p.getString("old", ""); now = p.getString("now", "");
               }
+              sensorMgr = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+              android.hardware.Sensor _acc = sensorMgr.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+              if (_acc != null) sensorMgr.registerListener(shakeListener, _acc, android.hardware.SensorManager.SENSOR_DELAY_UI);
               registerReceiver(receiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
               handler.post(live);
               IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON); f.addAction(Intent.ACTION_SCREEN_OFF); registerReceiver(screen, f);
@@ -991,7 +1097,7 @@ jobs:
               if (on && pct < lastPct - 5) { now += "\nRecording was interrupted"; on = false; save(); }
               if (plugged) lock.acquire(3 * 3600000L); else if (lock.isHeld()) lock.release();
               if (plugged && !on && pct < 100) {
-                on = true; startPct = lastPct = pct; startTime = lastTime = lastLogTime = t; sum = 0; count = 0;
+                on = true; startPct = lastPct = pct; startTime = lastTime = lastLogTime = t; sum = 0; count = 0; peakW = 0;
                 getSharedPreferences("graph", MODE_PRIVATE).edit().clear().apply();
                 getSharedPreferences("cfg", MODE_PRIVATE).edit().putFloat("sess_wh", 0).putFloat("sess_mah", 0).putBoolean("ms80", false).putBoolean("ms90", false).apply();
                 old = getSharedPreferences("log", MODE_PRIVATE).getString("h", "");
@@ -1000,7 +1106,7 @@ jobs:
               }
               if (!on) return;
               if (plugged) {
-                sum += volt * amp; count++;
+                sum += volt * amp; count++; if (volt * amp > peakW) peakW = volt * amp;
                 if (lastLogTime > 0) {
                   double dtH = (t - lastLogTime) / 3600000.0;
                   if (dtH > 0 && dtH < 0.1) {
@@ -1018,7 +1124,7 @@ jobs:
               }
               if (!plugged) {
                 on = false;
-                now += "\nEnded at " + pct + "% · total " + (pct >= startPct ? "+" : "") + (pct - startPct) + "% in " + time(t - startTime);
+                now += "\nEnded at " + pct + "% · total " + (pct >= startPct ? "+" : "") + (pct - startPct) + "% in " + time(t - startTime) + String.format(Locale.US, " · peak %.1f W", peakW);
                 SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
                 float best = cfg.getFloat("peak", 0);
                 if (best > 0) {
@@ -1044,7 +1150,8 @@ jobs:
               return START_STICKY;
             }
             @Override public IBinder onBind(Intent i) { return null; }
-            @Override public void onDestroy() { stopAlarm(); handler.removeCallbacks(live); unregisterReceiver(receiver); unregisterReceiver(screen); super.onDestroy(); }
+            @Override public void onDestroy() { if (sensorMgr != null) sensorMgr.unregisterListener(shakeListener);
+              stopAlarm(); handler.removeCallbacks(live); unregisterReceiver(receiver); unregisterReceiver(screen); super.onDestroy(); }
           }
           EOF
           cat > app/src/main/java/com/ps/wattmeter/Drain.java <<'EOF'
@@ -1320,7 +1427,7 @@ jobs:
             gh release upload "$tag" WattMeter.apk --clobber
           else
             for i in 1 2 3 4 5; do
-              if gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.1" --latest; then exit 0; fi
+              if gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.2 Wave2" --latest; then exit 0; fi
               echo "Retry $i..."; sleep 5
             done
             exit 1
