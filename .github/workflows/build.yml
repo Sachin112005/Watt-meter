@@ -1410,18 +1410,18 @@ jobs:
         run: |
           test -n "$KEY" || { echo "Add the KEYSTORE_BASE64 secret first"; exit 1; }
           echo "$KEY" | base64 -d > release.p12
-          - name: Build APK
-          run: gradle assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk WattMeter.apk
-          - uses: actions/upload-artifact@v4
-          with:
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk WattMeter.apk
+      - uses: actions/upload-artifact@v4
+        with:
           name: WattMeter-APK
           path: WattMeter.apk
-          - name: Publish APK for direct download
-          if: github.ref == 'refs/heads/main'
-          env:
+      - name: Publish APK for direct download
+        if: github.ref == 'refs/heads/main'
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          run: |
+        run: |
           tag="v${{ github.run_number }}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" WattMeter.apk --clobber
