@@ -33,9 +33,9 @@ jobs:
               release {
                 storeFile file('../release.p12')
                 storeType 'pkcs12'
-                storePassword 'wattmeter'
+                storePassword System.getenv('KEYSTORE_PASS') ?: 'wattmeter'
                 keyAlias 'wm'
-                keyPassword 'wattmeter'
+                keyPassword System.getenv('KEYSTORE_PASS') ?: 'wattmeter'
               }
             }
             buildTypes { release { signingConfig signingConfigs.release } }
@@ -45,7 +45,7 @@ jobs:
               minSdk 28
               targetSdk 35
               versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-              versionName '3.2'
+              versionName '3.3'
             }
           }
           EOF
@@ -223,7 +223,7 @@ jobs:
                 SharedPreferences p = c.getSharedPreferences("cfg", Context.MODE_PRIVATE);
                 float w = p.getFloat("last_w", 0);
                 boolean charging = plugged && w > 0.5f;
-                String status = !plugged ? "On Battery" : (w < 7 ? "Slow" : "Charging");
+                String status = !plugged ? "On Battery" : (w <= 0 ? "Charging" : (w < 7 ? "Slow" : "Charging"));
                 int th = p.getInt("theme", 0);
                 int accent = ThemeState.THEME_COLORS[Math.max(0, Math.min(4, th))];
                 for (int id : ids) {
@@ -345,7 +345,7 @@ jobs:
               spCard.addView(sparkline, slp);
               page.addView(spCard, gap());
               LinearLayout healthCard = cardBox();
-              healthCard.addView(titleLabel("BATTERY HEALTH"));
+              healthCard.addView(titleLabel("BATTERY HEALTH (ESTIMATE)"));
               healthMain = label("--", 18, TEXT_WHITE, true);
               LinearLayout.LayoutParams hmp = new LinearLayout.LayoutParams(-2, -2); hmp.setMargins(0, dp(6), 0, dp(2));
               healthCard.addView(healthMain, hmp);
@@ -704,6 +704,8 @@ jobs:
               boolean plugged = plugInt != 0;
               long raw = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
               double a = Drain.amps(this, raw);
+              boolean sensorOk = !Double.isNaN(a);
+              if (!sensorOk) a = 0;
               double w = v * a;
               String source = "";
               if (plugged) {
@@ -718,7 +720,7 @@ jobs:
               if (!plugged) theme = THEME_GREY;
               else if (pct <= 20) theme = THEME_RED;
               else if (t >= tempLimit) theme = THEME_AMBER;
-              else if (w < 7 && pct < alarmPctNow()) theme = THEME_AMBER;
+              else if (sensorOk && w < 7 && pct < alarmPctNow()) theme = THEME_AMBER;
               else theme = THEME_GREEN;
               sphere.pct = pct; sphere.charging = plugged && pct < 100; sphere.theme = theme;
               sphere.subtitle = !plugged ? "Discharging" : pct >= 100 ? "Optimal · 100%" : pct <= 20 ? "Urgent charge" : source.isEmpty() ? "Charging" : source + " charging";
@@ -747,6 +749,7 @@ jobs:
               else if (pct >= 100) stxt = "Fully Charged";
               else if (t >= tempLimit) stxt = "Hot";
               else if (pct >= alarmPctNow()) stxt = "Ready";
+              else if (!sensorOk) stxt = "Charging";
               else if (w >= 45) stxt = "Super";
               else if (w >= 25) stxt = "Fast";
               else if (w >= 15) stxt = "Normal";
@@ -755,10 +758,10 @@ jobs:
               statusText.setText(stxt);
               updatePill(accentFor(theme));
               updatePulse(plugged && pct < 100);
-              wattageVal.setText(String.format("%.1f", w));
+              wattageVal.setText(sensorOk ? String.format("%.1f", w) : "—");
               tempVal.setText(String.format("%.1f", t));
               voltVal.setText(String.format("%.2f", v));
-              currentVal.setText(String.format("%.2f", a));
+              currentVal.setText(sensorOk ? String.format("%.2f", a) : "—");
               wattageVal.setTextColor(accentFor(theme));
               float sessWh = cfg.getFloat("sess_wh", 0), sessMah = cfg.getFloat("sess_mah", 0);
               int design = cfg.getInt("design", 6550);
@@ -784,14 +787,16 @@ jobs:
               }
               int androidCycles = i.getIntExtra("android.os.extra.CYCLE_COUNT", -1);
               float appCycles = cfg.getFloat("cycle_accum", 0);
-              boolean good = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0) == BatteryManager.BATTERY_HEALTH_GOOD;
-              if (kept > 0) healthMain.setText(Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept + " of " + design + " mAh");
+              int hInt = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0);
+              boolean good = hInt == BatteryManager.BATTERY_HEALTH_GOOD;
+              String hStr = good ? "Good" : (hInt == BatteryManager.BATTERY_HEALTH_UNKNOWN ? "Unknown" : "Check");
+              if (kept > 0) healthMain.setText("~" + Math.min(100, Math.round(kept * 100 / design)) + "% · " + (int) kept + " of " + design + " mAh");
               else healthMain.setText("Charge above 50% to measure");
               String cycStr = androidCycles >= 0 ? ("Android: " + androidCycles) : ("App: " + String.format("%.1f", appCycles));
               int ageMo = androidCycles >= 0 ? (androidCycles / 25) : Math.round(appCycles / 25f);
               String ageStr = ageMo >= 12 ? (ageMo / 12) + "y " + (ageMo % 12) + "m" : ageMo + "m";
               String lifeHint = androidCycles >= 800 || (kept > 0 && kept < design * 0.7) ? " · replace soon" : "";
-              healthSub.setText("Cycles " + cycStr + " · Age ~" + ageStr + " · " + (good ? "Good" : "Check") + lifeHint);
+              healthSub.setText("Cycles " + cycStr + " · Age ~" + ageStr + " · " + hStr + lifeHint);
               float best = cfg.getFloat("peak", 0);
               if (plugged && w > best && w < 150) cfg.edit().putFloat("peak", best = (float) w).apply();
               peakVal.setText(String.format("%.1f W", best));
@@ -1026,8 +1031,8 @@ jobs:
               long raw = Math.abs((long) getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
               double amp = Drain.amps(this, raw);
               double w = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000.0 * amp;
-              getSharedPreferences("cfg", MODE_PRIVATE).edit().putFloat("last_w", (float) w).apply();
-              if (plugged && on && ticks % 5 == 0) {
+              getSharedPreferences("cfg", MODE_PRIVATE).edit().putFloat("last_w", (float) (Double.isNaN(w) ? -1 : w)).apply();
+              if (plugged && on && ticks % 5 == 0 && !Double.isNaN(amp)) {
                 SharedPreferences g = getSharedPreferences("graph", MODE_PRIVATE);
                 String all = g.getString("w", "");
                 all += (all.isEmpty() ? "" : ",") + String.format(Locale.US, "%.1f", w);
@@ -1050,7 +1055,7 @@ jobs:
                 if (pct >= 80 && !cfg.getBoolean("ms80", false)) { cfg.edit().putBoolean("ms80", true).apply(); milestone(80); }
                 if (pct >= 90 && !cfg.getBoolean("ms90", false)) { cfg.edit().putBoolean("ms90", true).apply(); milestone(90); }
               }
-              String title = plugged ? String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct) : "PulseCharge · " + pct + "%";
+              String title = plugged ? (Double.isNaN(amp) ? "Charging · " + pct + "%" : String.format(Locale.US, "⚡ %.1f W · %d%%", w, pct)) : "PulseCharge · " + pct + "%";
               String text = plugged ? String.format(Locale.US, "%.1f °C · adding charge", temp) : String.format(Locale.US, "Using %.0f mA · %.1f °C", amp * 1000, temp);
               getSystemService(NotificationManager.class).notify(1, note(title, text, pct));
             }
@@ -1105,9 +1110,9 @@ jobs:
                 save();
               }
               if (!on) return;
-              if (plugged) {
+              if (plugged && !Double.isNaN(amp)) {
                 sum += volt * amp; count++; if (volt * amp > peakW) peakW = volt * amp;
-                if (lastLogTime > 0) {
+                if (lastLogTime > 0 && !Double.isNaN(amp)) {
                   double dtH = (t - lastLogTime) / 3600000.0;
                   if (dtH > 0 && dtH < 0.1) {
                     SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
@@ -1163,10 +1168,10 @@ jobs:
           import java.util.*;
           class Drain {
             static double amps(Context c, long raw) {
-              if (raw >= Integer.MAX_VALUE) return 0;
+              if (raw == Integer.MIN_VALUE || raw >= Integer.MAX_VALUE) return Double.NaN;
               SharedPreferences p = c.getSharedPreferences("unit", Context.MODE_PRIVATE);
               boolean micro = p.getBoolean("micro", false);
-              if (!micro && raw > 20000) { micro = true; p.edit().putBoolean("micro", true).apply(); }
+              if (!micro && raw > 50000) { micro = true; p.edit().putBoolean("micro", true).apply(); }
               return micro ? raw / 1000000.0 : raw / 1000.0;
             }
             static void update(Context c, Intent i) {
@@ -1195,7 +1200,10 @@ jobs:
               }
               boolean was = p.getBoolean("screen", true);
               String key = was ? "on" : "off";
-              long spent = p.getLong(key + "Ms", 0) + Math.max(0, now - p.getLong("lastT", now));
+              long prevT = p.getLong("lastT", now);
+              long delta = Math.max(0, now - prevT);
+              if (prevT > 0 && delta > 15 * 60000L) delta = 0;
+              long spent = p.getLong(key + "Ms", 0) + delta;
               int last = p.getInt("last", pct);
               int used = p.getInt(key + "Drop", 0) + Math.max(0, last - pct);
               e.putLong(key + "Ms", spent).putInt(key + "Drop", used).putInt("last", pct).putLong("lastT", now).putBoolean("screen", screen);
@@ -1246,7 +1254,7 @@ jobs:
               if (open != null) { total.merge(open, to - since, Long::sum); sum += to - since; }
               List<Map.Entry<String, Long>> list = new ArrayList<>(total.entrySet());
               list.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
-              StringBuilder out = new StringBuilder("APPS SINCE LAST UNPLUG (battery is an estimate)");
+              StringBuilder out = new StringBuilder("APPS SINCE LAST UNPLUG (share of screen-on time)");
               int drop = p.getInt("onDrop", 0);
               for (Map.Entry<String, Long> a : list.subList(0, Math.min(10, list.size()))) {
                 if (a.getValue() < 60000) break;
@@ -1411,6 +1419,8 @@ jobs:
           test -n "$KEY" || { echo "Add the KEYSTORE_BASE64 secret first"; exit 1; }
           echo "$KEY" | base64 -d > release.p12
       - name: Build APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: gradle assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk WattMeter.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -1427,7 +1437,7 @@ jobs:
             gh release upload "$tag" WattMeter.apk --clobber
           else
             for i in 1 2 3 4 5; do
-              if gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.2 Wave2" --latest; then exit 0; fi
+              if gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.3 accuracy fixes" --latest; then exit 0; fi
               echo "Retry $i..."; sleep 5
             done
             exit 1
