@@ -1432,12 +1432,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="v${{ github.run_number }}"
+          tag="latest"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" WattMeter.apk --clobber
           else
             for i in 1 2 3 4 5; do
-              if gh release create "$tag" WattMeter.apk --title "PulseCharge ${{ github.run_number }}" --notes "v3.3 accuracy fixes" --latest; then exit 0; fi
+              if gh release create "$tag" WattMeter.apk --title "PulseCharge Latest" --notes "Latest build" --latest; then exit 0; fi
               echo "Retry $i..."; sleep 5
             done
             exit 1
